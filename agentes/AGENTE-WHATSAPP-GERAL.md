@@ -69,11 +69,40 @@ OBSERVADOR=nao
 
 ## Pedido pronto para a sessão no PC
 
-Abra o Claude Code no PC do escritório na pasta `E:\IA\Claude` e cole:
+Abra o Claude Code no PC do escritório na pasta `E:\IA\Claude` e cole o texto abaixo. O PC precisa ter Git e Node.js.
 
-> Clone o repositório mannuellagranha/mannuellagranha em `E:\IA\Claude\mannuellagranha` e mude para a branch `claude/blissful-edison-btxdoq`.
-> Leia `agentes/AGENTE-WHATSAPP-GERAL.md` e `agentes/agente-whatsapp-geral/README.md`.
-> Unifique os agentes WhatsApp Imóvel, MML Solar e AgenteMML no esqueleto que já está em `agentes/agente-whatsapp-geral/`, conforme esse plano.
-> Antes de migrar, confirme no código de cada agente qual biblioteca e qual número de WhatsApp ele usa, e me mostre o resultado.
-> Mantenha o Agente de documentos separado e intocado.
-> Faça backup antes, não apague as pastas antigas e só desligue os agentes antigos depois que os testes passarem e eu confirmar.
+```
+Migração do AGENTE WHATSAPP GERAL (sessão no PC).
+
+1. Prepare o repositório:
+   - Se E:\IA\Claude\mannuellagranha não existir, clone https://github.com/mannuellagranha/mannuellagranha.git nessa pasta.
+   - Use a branch claude/blissful-edison-btxdoq (git fetch origin claude/blissful-edison-btxdoq e git checkout claude/blissful-edison-btxdoq).
+   - Leia agentes/AGENTE-WHATSAPP-GERAL.md, agentes/agente-whatsapp-geral/README.md,
+     agentes/agente-whatsapp-geral/src/modulos/LEIA-ME.md e agentes/agente-whatsapp-geral/src/conexao/LEIA-ME.md.
+   - Rode npm test em agentes/agente-whatsapp-geral (devem passar 32 testes).
+
+2. Levantamento, SÓ LEITURA. Nesta etapa não altere, pare nem reinicie nada.
+   - Agente WhatsApp Imóvel: E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp (inclui observador.js).
+   - Agente MML Solar: localize a pasta. Versão registrada 1.9.19; a correção r18 talvez não tenha sido aplicada.
+   - AgenteMML 1.7.0: pelos registros fica na pasta "AgenteMML" do PC "Administrator". Se não estiver neste PC, diga isso e não procure em outro lugar.
+   Para cada agente, informe: caminho encontrado; versão; se usa WhatsApp e com qual biblioteca e versão
+   (pelo package.json e pelo código); qual conta ou número usa, sem mostrar chaves nem tokens; onde fica a sessão
+   do WhatsApp; quais comandos responde; como decide quem atender; nomes das chaves do config.env (sem os valores);
+   quantos testes tem e se passam; se está rodando agora. Diga também se a r18 do MML Solar já está aplicada.
+   Pare, me mostre o resultado e espere meu ok antes da etapa 3.
+
+3. Depois do meu ok:
+   - Faça backup completo das pastas dos agentes, inclusive config.env, dados/ e a sessão do WhatsApp, em
+     E:\IA\Claude\BACKUP-AGENTES-AAAA-MM-DD\, e confira que o backup tem o mesmo número de arquivos da origem.
+   - Escreva o adaptador em src/conexao/ a partir do código de conexão que já funciona no Agente Imóvel.
+   - Migre os módulos conforme src/modulos/LEIA-ME.md, levando os testes de cada agente para test/<modulo>/.
+   - npm test precisa passar inteiro.
+   - Faça commit e push só na branch claude/blissful-edison-btxdoq.
+
+Regras:
+- O Agente de documentos fica separado e intocado.
+- Não apague as pastas antigas.
+- Não desligue os agentes antigos nem conecte o agente geral ao WhatsApp real sem me perguntar antes.
+- Nunca faça commit de config.env, dados/, logs/, sessões do WhatsApp, chaves ou tokens.
+- Se algo do plano não bater com o que você encontrar no código, pare e me diga em vez de adaptar por conta própria.
+```
