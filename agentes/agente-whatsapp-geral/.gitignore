@@ -1,0 +1,9 @@
+# Nunca vao para o GitHub: chaves, estado, logs e sessoes do WhatsApp
+config.env
+dados/
+logs/
+node_modules/
+reiniciar.flag
+.wwebjs_auth/
+.wwebjs_cache/
+auth_info*/
