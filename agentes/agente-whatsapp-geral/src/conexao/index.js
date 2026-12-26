@@ -17,7 +17,7 @@ const FABRICAS = {
 /**
  * Cria uma conexão para cada id em CONEXOES (padrão: "principal").
  * - Mesmo número para todos os módulos: CONEXOES=principal.
- * - Números diferentes: CONEXOES=principal,solar e SOLAR_CONEXAO=solar, por exemplo.
+ * - Números diferentes: CONEXOES=principal,segundo e MML_CONEXAO=segundo, por exemplo.
  * A sessão de cada conexão fica em dados/_conexoes/<id>/ (fora do Git).
  */
 function criarConexoes(config, pastaDados) {

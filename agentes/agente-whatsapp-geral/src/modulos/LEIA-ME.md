@@ -4,7 +4,7 @@ Cada agente antigo vira uma pasta `src/modulos/<nome>/` com um `index.js`:
 
 ```js
 module.exports = {
-  nome: 'solar',              // igual ao nome da pasta
+  nome: 'mml',                // igual ao nome da pasta
   comandos: ['ajuda', 'status'], // sem o marcador "*"; usados pelo roteador
 
   async iniciar(ctx) {},      // opcional: carrega estado, agenda tarefas
@@ -31,7 +31,7 @@ module.exports = {
 ## `msg` em `tratar`
 
 Os campos do adaptador (ver `src/conexao/LEIA-ME.md`) e mais estes:
-- `msg.texto`: texto já sem o prefixo do módulo. `*solar ajuda` chega como `*ajuda`, então o parser antigo de comandos funciona sem mudança.
+- `msg.texto`: texto já sem o prefixo do módulo. `*mml ajuda` chega como `*ajuda`, então o parser antigo de comandos funciona sem mudança.
 - `msg.textoOriginal`: o texto como chegou.
 - `msg.rota`: por que a mensagem veio para este módulo (`prefixo`, `comando`, `grupo`, `contato`, `padrao`...).
 

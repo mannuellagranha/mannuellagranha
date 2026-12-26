@@ -52,7 +52,7 @@ function criarConfig(valores = {}) {
 
     /**
      * Visão de um módulo: procura primeiro <MODULO>_<CHAVE> e, se não houver, <CHAVE>.
-     * Ex.: no módulo "solar", obter('API_KEY') lê SOLAR_API_KEY ou, na falta, API_KEY.
+     * Ex.: no módulo "mml", obter('API_KEY') lê MML_API_KEY ou, na falta, API_KEY.
      * Assim as chaves comuns ficam uma vez só e as que colidem ganham prefixo.
      */
     doModulo(nome) {

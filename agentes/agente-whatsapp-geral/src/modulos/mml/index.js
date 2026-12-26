@@ -1,10 +1,13 @@
 'use strict';
 
 /**
- * Módulo MML (ex-AgenteMML 1.7.0, pasta "AgenteMML" no PC "Administrator").
+ * Módulo MML (respostas da MML Engenharia).
  *
- * PENDENTE: confirmar se ele usa WhatsApp e com qual biblioteca e número,
- * e então migrar o código para cá seguindo src/modulos/LEIA-ME.md. Depois, apague `migrado: false`.
+ * Origem: negócio `mml` de src/agent.js do agente de E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp.
+ * No código atual esse negócio tem duas frentes, engenharia e solar, no mesmo quadro do Trello, separadas por etiqueta.
+ * Não confundir com o Agente de documentos (agente-documentos-mml), que fica fora deste agente até segunda ordem.
+ *
+ * PENDENTE: migrar seguindo src/modulos/LEIA-ME.md e apagar `migrado: false`.
  */
 module.exports = {
   nome: 'mml',

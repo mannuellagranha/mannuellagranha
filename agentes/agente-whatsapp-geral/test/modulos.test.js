@@ -41,7 +41,7 @@ test('carrega só os módulos ligados e migrados; quebrado ou com nome errado é
 });
 
 test('os três módulos do repositório ainda estão reservados (migrado: false)', () => {
-  const config = criarConfig({ MODULO_IMOVEL: 'sim', MODULO_SOLAR: 'sim', MODULO_MML: 'sim' });
+  const config = criarConfig({ MODULO_IMOVEL: 'sim', MODULO_OBSERVADOR: 'sim', MODULO_MML: 'sim' });
   const definicoes = carregarModulos(path.join(__dirname, '..', 'src', 'modulos'), config, logMudo());
   assert.deepEqual(definicoes, []);
 });

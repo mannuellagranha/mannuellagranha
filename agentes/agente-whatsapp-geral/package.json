@@ -1,7 +1,7 @@
 {
   "name": "agente-whatsapp-geral",
   "version": "0.1.0",
-  "description": "AGENTE WHATSAPP GERAL: junta os agentes WhatsApp Imovel, MML Solar e AgenteMML num processo so, com modulos que ligam e desligam no config.env.",
+  "description": "AGENTE WHATSAPP GERAL: junta o observador do WhatsApp e as respostas de imoveis e da MML Engenharia num processo so, com modulos que ligam e desligam no config.env.",
   "private": true,
   "main": "src/index.js",
   "scripts": {

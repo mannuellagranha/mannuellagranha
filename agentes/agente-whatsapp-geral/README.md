@@ -1,14 +1,16 @@
 # AGENTE WHATSAPP GERAL
 
-Um único processo que junta três agentes como módulos que ligam e desligam no `config.env`:
+Um único processo que junta três funções como módulos que ligam e desligam no `config.env`:
 
-| Módulo | Agente antigo | Situação |
-|---|---|---|
-| `imovel` | Agente WhatsApp Imóvel (`E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp`, com `observador.js`) | **não migrado** |
-| `solar` | Agente MML Solar (1.9.19, correção r18 pendente) | **não migrado** |
-| `mml` | AgenteMML 1.7.0 (pasta "AgenteMML", PC "Administrator") | **não migrado** |
+| Módulo | Função | Origem no código atual | Situação |
+|---|---|---|---|
+| `observador` | Observador de pendências do WhatsApp (só leitura) | `src/observador.js` | **não migrado** |
+| `imovel` | Respostas de imóveis | negócio `imovel` de `src/agent.js` | **não migrado** |
+| `mml` | Respostas da MML Engenharia (frentes engenharia e solar) | negócio `mml` de `src/agent.js` | **não migrado** |
 
-O Agente de documentos fica de fora.
+As três vêm do mesmo agente: `E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp`, que já as roda num processo só, com uma única conexão do WhatsApp.
+
+O Agente de documentos (`agente-documentos-mml`) fica de fora até segunda ordem.
 
 O plano completo está em [`../AGENTE-WHATSAPP-GERAL.md`](../AGENTE-WHATSAPP-GERAL.md).
 

@@ -17,7 +17,7 @@ function carimbo(d) {
 }
 
 /**
- * Log com origem ([geral], [imovel], [solar]...), na tela e em logs/agente-AAAA-MM-DD.log.
+ * Log com origem ([geral], [imovel], [mml]...), na tela e em logs/agente-AAAA-MM-DD.log.
  * pastaLogs = null grava só na saída (usado nos testes).
  */
 function criarLog(pastaLogs, { saida = console, agora = () => new Date() } = {}) {
