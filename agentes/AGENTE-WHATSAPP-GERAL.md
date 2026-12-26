@@ -51,13 +51,10 @@ As sessões na nuvem não alcançam os PCs, então nada foi lido nem alterado di
 
 ## Troca no PC (ainda não feita; depende do usuário)
 
-1. **Clonar o repositório:**
-   - **Se ainda não houver o clone:** `git clone -b claude/blissful-edison-btxdoq https://github.com/mannuellagranha/mannuellagranha.git E:\IA\Claude\mannuellagranha`
-   - **Se o clone já existir:** rode `git pull` nele.
-2. Faça um backup da pasta antiga e feche a janela do agente antigo.
-3. Em `E:\IA\Claude\mannuellagranha\agentes\agente-whatsapp-geral`, rode o `TRAZER-DA-PASTA-ANTIGA.bat`.
-4. Rode o `INICIAR.bat` e confira a linha `Conectado como ...`.
-5. Depois de validar, renomeie a pasta antiga com o sufixo `-ANTIGO-AAAA-MM-DD`. Não apague.
+O passo a passo está em [agente-whatsapp-geral/TROCA-NO-PC.md](agente-whatsapp-geral/TROCA-NO-PC.md). Ele tem três partes:
+- **Preparação:** clonar, instalar e rodar os testes com o agente antigo ainda rodando.
+- **Troca:** fechar o agente antigo, fazer o backup, rodar o TRAZER e ligar o agente novo.
+- **Validação:** conferir que o agente novo funciona. O arquivo também explica como voltar para o agente antigo.
 
 ## Regras
 
@@ -72,4 +69,4 @@ As sessões na nuvem não alcançam os PCs, então nada foi lido nem alterado di
 ## Pedido para a sessão no PC
 
 O pedido de 18/12 foi retirado, porque mandava migrar o "MML Solar" e o "AgenteMML", que são o Agente de documentos.
-A troca no PC segue os passos da seção "Troca no PC".
+A troca no PC segue o arquivo `agente-whatsapp-geral/TROCA-NO-PC.md`.

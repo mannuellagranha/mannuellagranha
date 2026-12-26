@@ -14,7 +14,8 @@
 > - **Atualizar:** rode o **ATUALIZAR.bat**. Ele baixa a versão nova com `git pull`, instala os componentes e roda
 >   os testes. Se algum teste falhar, ele volta para a versão anterior. Se tudo passar, o agente aberto pelo
 >   INICIAR.bat reinicia sozinho em cerca de 1 minuto, já na versão nova.
-> - **Trocar da pasta antiga para esta (uma vez):**
+> - **Trocar da pasta antiga para esta (uma vez).** O passo a passo completo, com validação e volta atrás, está em
+>   [TROCA-NO-PC.md](TROCA-NO-PC.md). Resumo:
 >   1. Feche a janela do agente antigo. Nunca deixe os dois abertos, porque eles usariam a mesma sessão do WhatsApp.
 >   2. Rode o **TRAZER-DA-PASTA-ANTIGA.bat**. Ele copia o `config.env`, a pasta `dados` (com a sessão do
 >      WhatsApp) e as orientações, e completa no `config.env` os IDs do Trello e o valor do imóvel.
