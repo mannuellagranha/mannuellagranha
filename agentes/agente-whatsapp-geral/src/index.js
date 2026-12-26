@@ -1,96 +1,372 @@
-'use strict';
-
-/**
- * AGENTE WHATSAPP GERAL: ponto de entrada.
- * Rodar pelo INICIAR.bat, que reinicia o processo quando ele encerra.
- */
-
+// Programa principal: conecta ao WhatsApp Web (QR code), ouve as mensagens e aciona o agente.
 const fs = require('fs');
 const path = require('path');
-const { lerArquivoEnv, criarConfig, copiarParaProcessEnv } = require('./config');
-const { criarLog } = require('./log');
-const { carregarModulos } = require('./modulos');
-const { criarConexoes } = require('./conexao');
-const { iniciarNucleo } = require('./nucleo');
+const qrcode = require('qrcode-terminal');
+const { Client, LocalAuth, MessageMedia } = require('whatsapp-web.js');
 
-const RAIZ = path.join(__dirname, '..');
-const ARQUIVO_REINICIO = path.join(RAIZ, 'reiniciar.flag');
-const INTERVALO_VIGIA_MS = 30 * 1000;
+const config = require('./config');
+const { Agent } = require('./agent');
+const { Brain } = require('./brain');
+const { Store } = require('./store');
+const { TrelloCRM, digits } = require('./trello');
+const { Observador } = require('./observador');
 
-async function principal() {
-  const log = criarLog(path.join(RAIZ, 'logs'));
-  const valores = lerArquivoEnv(path.join(RAIZ, 'config.env'));
-  if (!Object.keys(valores).length) {
-    log.erro('config.env ausente ou vazio. Copie config.env.exemplo para config.env e preencha.');
-    process.exitCode = 1;
-    return;
-  }
-  copiarParaProcessEnv(valores);
-  const config = criarConfig(valores);
-  const pastaDados = path.join(RAIZ, 'dados');
+// ---------------------------------------------------------------- log em tela + arquivo
+fs.mkdirSync(config.DATA_DIR, { recursive: true });
+const logFile = path.join(config.DATA_DIR, 'agente.log');
+const stamp = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+const write = (lvl, args) => {
+  const line = `[${stamp()}] ${lvl} ${args.map((a) => (a instanceof Error ? a.stack : typeof a === 'string' ? a : JSON.stringify(a))).join(' ')}`;
+  (lvl === 'ERRO' ? console.error : console.log)(line);
+  fs.appendFile(logFile, `${line}\n`, () => {});
+};
+const log = { info: (...a) => write('INFO', a), error: (...a) => write('ERRO', a) };
 
-  let encerrando = false;
-  let nucleo = null;
-  let conexoes = new Map();
-
-  async function encerrar(motivo, codigo) {
-    if (encerrando) return;
-    encerrando = true;
-    log.info(`Encerrando: ${motivo}`);
-    if (nucleo) await nucleo.parar().catch((e) => log.erro('falha ao parar módulos:', e));
-    for (const [id, c] of conexoes) await Promise.resolve(c.parar()).catch((e) => log.erro(`[${id}] falha ao fechar:`, e));
-    process.exit(codigo);
-  }
-
-  process.on('unhandledRejection', (erro) => log.erro('Promessa rejeitada sem tratamento:', erro));
-  process.on('uncaughtException', (erro) => {
-    log.erro('Erro não tratado:', erro);
-    encerrar('erro não tratado', 1);
-  });
-  process.on('SIGINT', () => encerrar('interrompido (Ctrl+C)', 0));
-  process.on('SIGTERM', () => encerrar('SIGTERM', 0));
-
-  const definicoes = carregarModulos(path.join(__dirname, 'modulos'), config, log);
-  if (!definicoes.length) {
-    log.aviso('Nenhum módulo ligado e migrado. Nada a fazer.');
-  }
-
-  try {
-    conexoes = criarConexoes(config, pastaDados);
-    nucleo = await iniciarNucleo({ config, definicoes, conexoes, pastaDados, log });
-  } catch (erro) {
-    log.erro(`Não foi possível iniciar: ${erro.message}`);
-    // exit direto: algum módulo pode já ter agendado tarefas que manteriam o processo aberto.
-    process.exit(1);
-  }
-
-  for (const [id, c] of conexoes) {
-    if (typeof c.aoCair === 'function') {
-      c.aoCair((motivo) => encerrar(`[${id}] conexão caiu: ${motivo}`, 2));
-    }
-  }
-  for (const [id, c] of conexoes) {
-    log.info(`[${id}] Conectando...`);
-    await c.iniciar();
-  }
-
-  // Vigia: o ATUALIZAR.bat cria reiniciar.flag depois de baixar e testar a versão nova.
-  // O intervalo também mantém o processo vivo mesmo que o adaptador não segure o Node aberto.
-  setInterval(() => {
-    if (!fs.existsSync(ARQUIVO_REINICIO)) return;
-    try {
-      fs.unlinkSync(ARQUIVO_REINICIO);
-    } catch {
-      // Se não conseguir apagar, tenta de novo na próxima volta.
-      return;
-    }
-    encerrar('versão nova instalada pelo ATUALIZAR.bat', 0);
-  }, INTERVALO_VIGIA_MS);
-
-  log.info(`Pronto. Módulos ativos: ${nucleo.ativos.join(', ') || 'nenhum'}.`);
+try { config.validate(); } catch (e) {
+  log.error(e.message);
+  process.exit(2);
 }
 
-principal().catch((erro) => {
-  console.error(erro);
-  process.exit(1);
+// ---------------------------------------------------------------- WhatsApp
+const MARK = '​'; // caractere invisível que marca as mensagens que o agente manda para você
+const TIPOS_CONVERSA = new Set(['chat', 'image', 'video', 'audio', 'ptt', 'document', 'sticker', 'location', 'vcard', 'multi_vcard']);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// O whatsapp-web.js apaga a pasta da sessão no LOGOUT com o Chrome ainda aberto: no Windows isso dá EBUSY
+// e deixa a sessão pela metade, e o próximo QR lido cai em menos de um minuto. Quem apaga é o
+// handler de 'disconnected', depois de fechar o navegador.
+class SessaoLocal extends LocalAuth {
+  async logout() {}
+}
+
+const client = new Client({
+  authStrategy: new SessaoLocal({ dataPath: path.join(config.DATA_DIR, 'sessao') }),
+  // Sempre a versão atual do WhatsApp Web (a cópia local de versão antiga travava o login) e o
+  // user-agent do próprio Chrome (o padrão da biblioteca finge um Chrome 101 de Mac).
+  webVersionCache: { type: 'none' },
+  userAgent: false,
+  // conta Business com muitos grupos: o WhatsApp Web pode levar mais que os 30 s padrão para abrir
+  authTimeoutMs: 120000,
+  puppeteer: {
+    headless: false, // mostra a janela do WhatsApp Web (você vê o QR code e acompanha)
+    ...(config.CHROME_PATH ? { executablePath: config.CHROME_PATH } : {}),
+    // janela minimizada não pode pausar os timers da página, senão o login e as mensagens param
+    args: [
+      '--no-sandbox',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+    ],
+  },
 });
+
+let myIds = new Set();
+let ownerChatId = null;
+const pendingOut = new Map(); // chatId -> Set(textos que o agente está enviando)
+const sentTimes = [];
+let pronto = false; // o whatsapp-web.js assumiu a página (evento 'ready')
+let saindo = false;
+
+function markOut(chatId, text) {
+  if (!pendingOut.has(chatId)) pendingOut.set(chatId, new Set());
+  pendingOut.get(chatId).add(text.trim());
+}
+function isOurs(chatId, text) {
+  const s = pendingOut.get(chatId);
+  if (s && s.has((text || '').trim())) { s.delete((text || '').trim()); return true; }
+  return false;
+}
+
+async function resolvePhone(id) {
+  try {
+    const [r] = await client.getContactLidAndPhone([id]);
+    if (r && r.pn) return digits(r.pn.split('@')[0]);
+  } catch { /* versões antigas do WhatsApp Web */ }
+  return digits(id.split('@')[0]);
+}
+
+const wa = {
+  async notifyOwner(text) {
+    if (!ownerChatId) return;
+    await client.sendMessage(ownerChatId, MARK + text);
+  },
+
+  async sendToLead(chatId, text) {
+    // limite por hora
+    const hourAgo = Date.now() - 3600e3;
+    while (sentTimes.length && sentTimes[0] < hourAgo) sentTimes.shift();
+    if (sentTimes.length >= config.MAX_ENVIOS_POR_HORA) {
+      throw new Error(`limite de ${config.MAX_ENVIOS_POR_HORA} envios/hora atingido; tente de novo mais tarde`);
+    }
+    // comportamento humano: espera, marca como lida, "digitando…", envia
+    const chat = await client.getChatById(chatId);
+    await sleep(rand(config.ATRASO_MIN_S, config.ATRASO_MAX_S) * 1000);
+    await chat.sendSeen().catch(() => {});
+    await chat.sendStateTyping().catch(() => {});
+    await sleep(Math.min(2000 + text.length * 60, 12000));
+    markOut(await resolvePhone(chatId), text);
+    await client.sendMessage(chatId, text);
+    await chat.clearState().catch(() => {});
+    sentTimes.push(Date.now());
+    log.info(`→ ${chatId}: ${text.slice(0, 80)}`);
+  },
+};
+
+// usados pelos comandos "assumir", "pausar" e "retomar"
+wa.findChats = async (query) => {
+  const d = digits(query);
+  if (d.length >= 8) {
+    const num = d.length <= 11 ? `55${d}` : d; // aceita com ou sem o 55
+    const wid = await client.getNumberId(num).catch(() => null);
+    if (!wid) return [];
+    const chat = await client.getChatById(wid._serialized);
+    return [{ chatId: chat.id._serialized, key: await resolvePhone(chat.id._serialized), name: chat.name || num }];
+  }
+  const q = query.toLowerCase();
+  const chats = await client.getChats();
+  const hits = chats.filter((c) => !c.isGroup && !/@(g\.us|newsletter|broadcast)$/.test(c.id._serialized) && !myIds.has(c.id._serialized)
+    && c.id._serialized !== ownerChatId && (c.name || '').toLowerCase().includes(q)).slice(0, 8);
+  return Promise.all(hits.map(async (c) => ({ chatId: c.id._serialized, key: await resolvePhone(c.id._serialized), name: c.name })));
+};
+wa.fetchHistory = async (chatId, limit = 20) => {
+  const chat = await client.getChatById(chatId);
+  const msgs = await chat.fetchMessages({ limit });
+  return msgs.filter((m) => !(m.body || '').startsWith(MARK) && TIPOS_CONVERSA.has(m.type))
+    .map((m) => ({ fromMe: m.fromMe, kind: m.type, text: m.body || '', ts: m.timestamp * 1000 }));
+};
+
+wa.sendPhotos = async (chatId, arquivos) => {
+  for (const arq of arquivos) {
+    await client.sendMessage(chatId, MessageMedia.fromFilePath(arq));
+    await sleep(rand(1200, 2500));
+  }
+  log.info(`→ ${chatId}: ${arquivos.length} fotos`);
+};
+
+wa.simularCaixa = (dados) => require('./caixa').simularCaixa(dados, { executablePath: config.CHROME_PATH || undefined });
+
+const agent = new Agent({
+  wa,
+  crms: Object.fromEntries(Object.entries(config.NEGOCIOS).map(([k, n]) => [k, new TrelloCRM(n)])),
+  brain: new Brain(),
+  store: new Store(path.join(config.DATA_DIR, 'estado.json')),
+  log,
+});
+
+// Observador de pendências (só leitura). Só consegue falar com você (chat "Você"/OWNER_PHONE); nunca com terceiros.
+const observador = new Observador({
+  trello: new TrelloCRM({ boardId: config.OBS_BOARD_ID }),
+  ask: (system, user, max) => agent.brain._ask(system, user, max),
+  avisar: (t) => wa.notifyOwner(t),
+  arquivo: path.join(config.DATA_DIR, 'observador.json'),
+  log,
+});
+// comandos do dono: primeiro os do observador (*pendencias, *resolvido, *privado, *observar), depois os do agente
+const comandoDono = async (text) => { if (!(await observador.comando(text))) await agent.onOwnerCommand(text); };
+
+// entrega a mensagem ao observador (só registro local; nada é enviado)
+async function observar(msg, chat) {
+  if (!observador.ligado) return;
+  try {
+    const chatId = chat.id._serialized;
+    if (/@(newsletter|broadcast)$/.test(chatId) || myIds.has(chatId) || chatId === ownerChatId) return;
+    if (!TIPOS_CONVERSA.has(msg.type)) return;
+    const ev = { chatId, isGroup: Boolean(chat.isGroup), fromMe: msg.fromMe, text: msg.body || '', type: msg.type,
+      ts: (msg.timestamp || Date.now() / 1000) * 1000 };
+    if (chat.isGroup) {
+      ev.chatName = chat.name || '';
+      if (!msg.fromMe) {
+        const autor = await msg.getContact().catch(() => null);
+        ev.authorName = autor ? (autor.name || autor.pushname || '') : '';
+        ev.authorPhone = msg.author ? await resolvePhone(msg.author) : '';
+        const mencoes = (msg.mentionedIds || []).map((x) => (typeof x === 'string' ? x : x && x._serialized));
+        ev.mentionsMe = mencoes.some((x) => myIds.has(x));
+        if (msg.hasQuotedMsg) ev.quotesMe = Boolean((await msg.getQuotedMessage().catch(() => null) || {}).fromMe);
+      }
+    } else {
+      ev.phone = await resolvePhone(chatId);
+      const contato = await chat.getContact().catch(() => null);
+      ev.chatName = (contato && (contato.name || contato.pushname)) || chat.name || ev.phone;
+    }
+    observador.registrar(ev);
+  } catch (e) { log.error('Observador: erro registrando mensagem', e.message); }
+}
+
+// painel local de aprovação
+if (config.PAINEL) {
+  require('./painel').iniciarPainel(agent, { porta: config.PAINEL_PORTA, log }).then((p) => {
+    if (!p) return;
+    agent.painel = p.url;
+    log.info(`Painel de aprovação: ${p.url}`);
+  });
+}
+
+client.on('qr', (qr) => {
+  log.info('Escaneie o QR code (no terminal ou na janela do navegador) com o WhatsApp que vai atender os leads:');
+  log.info('WhatsApp > Configurações > Aparelhos conectados > Conectar um aparelho');
+  qrcode.generate(qr, { small: true });
+});
+
+client.on('authenticated', () => log.info('WhatsApp autenticado.'));
+client.on('auth_failure', (m) => log.error('Falha de autenticação. Apague a pasta dados/sessao e reconecte.', m));
+
+client.on('ready', async () => {
+  pronto = true;
+  const me = client.info.wid._serialized;
+  myIds = new Set([me]);
+  try {
+    const [r] = await client.getContactLidAndPhone([me]);
+    if (r && r.lid) myIds.add(r.lid);
+  } catch { /* */ }
+  ownerChatId = config.OWNER_PHONE ? `${config.OWNER_PHONE}@c.us` : me;
+  if (observador.ligado) log.info('Observador de pendências LIGADO (só leitura).');
+  log.info(`Conectado como ${client.info.pushname} (${me}). Modo: ${config.MODO}. Sugestões vão para: ${
+    config.OWNER_PHONE ? config.OWNER_PHONE : 'chat "Você" (mensagem para si mesmo)'}`);
+  await wa.notifyOwner('🤖 Agente ligado (Imóvel + MML Engenharia/Solar). Mande ```*ajuda``` para ver os comandos.'
+    + (agent.painel ? ` Painel de aprovação: ${agent.painel}` : ''))
+    .catch((e) => log.error(e));
+  if (agent.painel && config.PAINEL_ABRIR && !global.__painelAberto) { // abre o painel no navegador padrão
+    global.__painelAberto = true;
+    const cmd = process.platform === 'win32' ? `start "" "${agent.painel}"` : process.platform === 'darwin' ? `open "${agent.painel}"` : `xdg-open "${agent.painel}"`;
+    require('child_process').exec(cmd, () => {});
+  }
+  // rotina de follow-up (quem parou de responder), a cada 10 minutos
+  if (!global.__followupTimer) {
+    global.__followupTimer = setInterval(() => {
+      agent.tick().catch((e) => log.error('Erro no follow-up', e));
+      observador.tick().catch((e) => log.error('Erro no observador', e)); // pendências do WhatsApp (se ligado)
+    }, 10 * 60e3);
+    // primeira rodada 1 minuto depois de ligar: não espera o lead escrever para retomar conversas paradas
+    setTimeout(() => agent.tick().catch((e) => log.error('Erro no follow-up', e)), 60e3);
+  }
+  // confere as chaves do Trello logo no início
+  try {
+    await agent.crms.imovel._req('GET', '/members/me', { fields: 'username' });
+  } catch (e) {
+    log.error('Trello recusou o acesso:', e.message);
+    await wa.notifyOwner('⚠️ O Trello recusou a TRELLO_KEY/TRELLO_TOKEN do config.env. O token certo começa com '
+      + '"ATTA" (link *Token* na página da API Key). Corrija e reinicie o agente.').catch(() => {});
+  }
+});
+
+// Chamar initialize() de novo no mesmo cliente abre um segundo Chrome na mesma pasta ("browser is already
+// running") e o evento chega várias vezes seguidas. Então fecha tudo e sai: o INICIAR.bat reinicia limpo.
+async function reiniciar(motivo, { apagarSessao = false } = {}) {
+  if (saindo) return;
+  saindo = true;
+  log.error(`${motivo} — o INICIAR.bat reinicia o agente em 15 s`);
+  const pastaSessao = client.authStrategy.userDataDir;
+  await Promise.race([client.destroy().catch(() => {}), sleep(20000)]);
+  if (apagarSessao && pastaSessao) {
+    // a sessão foi encerrada (no celular ou pelo WhatsApp): apaga para o próximo início mostrar um QR novo
+    await fs.promises.rm(pastaSessao, { recursive: true, force: true, maxRetries: 10, retryDelay: 1000 })
+      .then(() => log.info('Sessão antiga apagada; leia o QR de novo quando aparecer.'))
+      .catch((e) => log.error('Não consegui apagar a sessão antiga; apague a pasta dados/sessao à mão.', e));
+  }
+  await sleep(1000); // termina de gravar o log
+  process.exit(1);
+}
+
+client.on('disconnected', (reason) => reiniciar(`WhatsApp desconectado: ${reason}`,
+  { apagarSessao: ['LOGOUT', 'UNPAIRED'].includes(String(reason)) }));
+
+// Vigia do login. Depois do QR o WhatsApp Web recarrega a página e o whatsapp-web.js às vezes perde
+// a página ("auth timeout") e fica parado para sempre, com o WhatsApp logado na janela e o agente
+// surdo. Se isso dura 3 minutos, reinicia: a sessão já está salva, então volta sem pedir QR.
+let travadoDesde = null;
+const vigia = setInterval(async () => {
+  if (pronto || saindo) { clearInterval(vigia); return; }
+  if (!client.pupPage) return;
+  const estado = await Promise.race([
+    client.pupPage.evaluate(() => {
+      try {
+        const eu = window.require('WAWebUserPrefsMeUser');
+        if (!(eu.getMaybeMePnUser() || eu.getMaybeMeLidUser())) return 'sem-login';
+        // a biblioteca viva deixa estas funções na página enquanto espera a sincronização terminar
+        const viva = typeof window.onAppStateHasSyncedEvent === 'function' && Array.isArray(window._wwjsListeners);
+        return viva ? 'sincronizando' : 'logado-sem-agente';
+      } catch { return 'carregando'; }
+    }),
+    sleep(15000).then(() => 'sem-resposta'),
+  ]).catch(() => 'sem-resposta');
+  if (pronto || saindo) return;
+  if (estado === 'sem-login' || estado === 'carregando') { travadoDesde = null; return; } // esperando o QR
+  travadoDesde ??= Date.now();
+  // sincronizar uma conta grande pode demorar; biblioteca morta ou página muda, não
+  if (Date.now() - travadoDesde < (estado === 'sincronizando' ? 15 : 3) * 60e3) return;
+  clearInterval(vigia);
+  await reiniciar({
+    sincronizando: 'O WhatsApp está sincronizando há 15 minutos sem terminar',
+    'logado-sem-agente': 'O WhatsApp está logado, mas o agente não conseguiu assumir a página',
+  }[estado] || 'A página do WhatsApp parou de responder ao agente');
+}, 30e3);
+
+client.on('message_create', async (msg) => {
+  try {
+    if (msg.isStatus || msg.from === 'status@broadcast') return;
+    if ((msg.body || '').startsWith(MARK)) return; // mensagem do próprio agente para você
+    const chat = await msg.getChat();
+    const chatId = chat.id._serialized;
+    await observar(msg, chat); // observador de pendências: só registra, não responde
+    // grupos, comunidades, canais e listas de transmissão nunca são atendidos
+    if (chat.isGroup || /@(g\.us|newsletter|broadcast)$/.test(chatId) || /@g\.us$/.test(msg.from || '') || /@g\.us$/.test(msg.to || '')) return;
+
+    // avisos automáticos do WhatsApp (modelo de notificação, saudação automática, protocolo…) não são conversa
+    if (!TIPOS_CONVERSA.has(msg.type)) return;
+
+    // ----- mensagens enviadas por este WhatsApp
+    if (msg.fromMe) {
+      if (myIds.has(chatId)) { // chat "Você": comandos do dono (quando OWNER_PHONE está vazio)
+        if (!config.OWNER_PHONE) await comandoDono(msg.body);
+        return;
+      }
+      if (chatId === ownerChatId) return;
+      if (isOurs(await resolvePhone(chatId), msg.body)) return; // enviada pelo agente
+      if (msg.type === 'chat') await agent.onManualReply({ chatId, key: await resolvePhone(chatId), text: msg.body });
+      return;
+    }
+
+    // ----- mensagens recebidas
+    const contact = await msg.getContact();
+    const phone = await resolvePhone(msg.from);
+    if (config.OWNER_PHONE && (phone === config.OWNER_PHONE || chatId === ownerChatId)) {
+      await comandoDono(msg.body);
+      return;
+    }
+    // contato salvo não é lead, a menos que você tenha mandado o agente assumir a conversa
+    if (config.MODO === 'pessoal' && contact.isMyContact && !agent.isRouted(chatId)) return;
+
+    log.info(`← ${contact.pushname || phone}: ${(msg.body || `[${msg.type}]`).slice(0, 80)}`);
+    await agent.onLeadMessage({
+      msgId: msg.id._serialized,
+      chatId,
+      key: phone,
+      name: contact.pushname || contact.name || '',
+      kind: msg.type,
+      text: msg.body || '',
+    });
+  } catch (e) {
+    log.error('Erro tratando mensagem', e);
+  }
+});
+
+process.on('SIGINT', async () => {
+  log.info('Encerrando…');
+  await client.destroy().catch(() => {});
+  process.exit(0);
+});
+process.on('unhandledRejection', (e) => log.error('Erro não tratado', e));
+
+// ATUALIZAR.bat: depois de baixar e testar a versão nova, ele cria reiniciar.flag. O agente fecha tudo e o
+// INICIAR.bat abre de novo, já com a versão nova. Um aviso que sobrou de antes deste início é descartado.
+const FLAG_REINICIO = path.join(__dirname, '..', 'reiniciar.flag');
+fs.rmSync(FLAG_REINICIO, { force: true });
+setInterval(() => {
+  if (saindo || !fs.existsSync(FLAG_REINICIO)) return;
+  fs.rmSync(FLAG_REINICIO, { force: true });
+  reiniciar('Versão nova instalada pelo ATUALIZAR.bat');
+}, 30e3);
+
+log.info('Iniciando o WhatsApp Web… (a primeira vez demora um pouco)');
+client.initialize();

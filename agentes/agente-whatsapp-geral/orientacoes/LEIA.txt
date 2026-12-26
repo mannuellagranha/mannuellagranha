@@ -1,0 +1,3 @@
+Coloque aqui arquivos .md ou .txt com orientacoes longas para o atendimento.
+Pasta "imovel" = venda do imovel; pasta "mml" = MML Engenharia/Solar.
+O agente le todos os arquivos a cada resposta. Este arquivo (LEIA.txt) na raiz nao e lido.

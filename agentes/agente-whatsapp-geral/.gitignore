@@ -1,4 +1,4 @@
-# Nunca vao para o GitHub: chaves, estado, logs e sessoes do WhatsApp
+# Nunca vao para o GitHub: chaves, estado, logs, sessoes do WhatsApp e orientacoes do negocio
 config.env
 dados/
 logs/
@@ -6,4 +6,7 @@ node_modules/
 reiniciar.flag
 .wwebjs_auth/
 .wwebjs_cache/
-auth_info*/
+orientacoes/imovel/*
+orientacoes/mml/*
+!orientacoes/imovel/.gitkeep
+!orientacoes/mml/.gitkeep

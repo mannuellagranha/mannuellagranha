@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel do agente</title>
+<style>
+  :root { --bg:#f4f5f2; --card:#fff; --ink:#1d2420; --mut:#6a746d; --line:#dfe3dc; --ok:#1f7a4d; --okbg:#e6f3ec;
+          --warn:#a05a00; --warnbg:#fff3df; --bad:#a3312b; --badbg:#fbe9e7; --acc:#1f7a4d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151916; --card:#1e2420; --ink:#e8ece8; --mut:#9aa69e; --line:#2f3832; --ok:#5fcf97; --okbg:#1c3327;
+            --warn:#f0b35a; --warnbg:#3a2c14; --bad:#f08b84; --badbg:#3a1f1d; --acc:#3fae78; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px 18px; align-items:center; padding:12px 22px; background:var(--card);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:3; }
+  h1 { font-size:17px; margin:0; font-weight:650; }
+  .sp { flex:1; }
+  .tabs { display:flex; gap:4px; background:var(--bg); padding:3px; border-radius:10px; }
+  .tabs button { border:0; background:none; padding:6px 14px; border-radius:8px; color:var(--mut); }
+  .tabs button[aria-selected="true"] { background:var(--card); color:var(--ink); font-weight:600; box-shadow:0 0 0 1px var(--line); }
+  .neg { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--mut); }
+  select, button, textarea, input { font:inherit; color:inherit; }
+  select, input[type=text] { background:var(--card); border:1px solid var(--line); border-radius:7px; padding:6px 8px; }
+  button { border:1px solid var(--line); background:var(--card); border-radius:8px; padding:7px 13px; cursor:pointer; }
+  button:hover { border-color:var(--mut); }
+  button.pri { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+  button.pri:hover { filter:brightness(1.08); }
+  button.txt { border:0; background:none; color:var(--mut); padding:7px 8px; }
+  button.txt:hover { color:var(--bad); }
+  button.mais { border:0; background:none; color:var(--mut); padding:0 6px; font-size:20px; line-height:1; border-radius:6px; margin-left:auto; }
+  button.mais:hover { background:var(--bg); color:var(--ink); }
+  textarea:focus, select:focus, input:focus, button:focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
+  main { padding:22px; max-width:1300px; margin:0 auto; }
+  #vAprov { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr); gap:22px; }
+  @media (max-width: 900px) { #vAprov { grid-template-columns:1fr; } }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 10px; font-weight:650; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  .top { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; margin-bottom:8px; }
+  .nome { font-weight:650; }
+  .tag { font-size:12px; color:var(--mut); }
+  .pill { font-size:12px; padding:1px 8px; border-radius:20px; background:var(--warnbg); color:var(--warn); white-space:nowrap; }
+  .pill.auto, .pill.qA, .pill.qB { background:var(--okbg); color:var(--ok); }
+  .pill.qD { background:var(--badbg); color:var(--bad); }
+  .lead { border-left:3px solid var(--line); padding:2px 0 2px 10px; color:var(--mut); margin-bottom:10px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  textarea { width:100%; min-height:74px; resize:vertical; border:1px solid var(--line); border-radius:8px; padding:9px 10px; background:var(--bg); }
+  .acts { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  .erro { color:var(--bad); font-size:13px; }
+  .vazio { color:var(--mut); padding:22px 0; text-align:center; font-size:14px; }
+  .conv { display:grid; grid-template-columns:1fr auto auto; gap:2px 8px; padding:10px 0; border-bottom:1px solid var(--line); align-items:center; }
+  .conv:last-child { border-bottom:0; }
+  .conv small { color:var(--mut); grid-column:1; }
+  .conv select { grid-row:1 / span 2; grid-column:2; max-width:190px; }
+  .conv .mais { grid-row:1 / span 2; grid-column:3; }
+  .log { font-size:13px; color:var(--mut); white-space:pre-wrap; overflow-wrap:anywhere; padding:7px 0; border-bottom:1px solid var(--line); }
+  .log:last-child { border-bottom:0; }
+  .log b { color:var(--ink); font-weight:600; margin-right:6px; }
+  #off { display:none; background:var(--bad); color:#fff; text-align:center; padding:8px; }
+  /* funil */
+  .fbar { display:flex; gap:12px; align-items:center; margin-bottom:14px; flex-wrap:wrap; }
+  .cols { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(210px,1fr); gap:12px; overflow-x:auto; padding-bottom:10px; align-items:start; }
+  .col { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; min-height:120px; }
+  .col h3 { font-size:13px; margin:2px 4px 10px; display:flex; justify-content:space-between; color:var(--mut); font-weight:650; }
+  .fc { border:1px solid var(--line); border-radius:9px; padding:9px 10px; margin-bottom:8px; background:var(--bg); }
+  .fc .top { margin-bottom:4px; flex-wrap:nowrap; }
+  .fc .nome { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fc small { color:var(--mut); display:block; }
+  .fc .pills { display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; }
+  .ign { display:grid; grid-template-columns:1fr auto; gap:4px 12px; padding:10px 0; border-bottom:1px solid var(--line); align-items:center; }
+  .ign:last-child { border-bottom:0; }
+  .ign small { color:var(--mut); overflow-wrap:anywhere; }
+  dialog { border:1px solid var(--line); border-radius:14px; background:var(--card); color:var(--ink); padding:20px 22px; width:min(420px, 92vw); }
+  dialog::backdrop { background:rgba(0,0,0,.35); }
+  dialog h2 { font-size:16px; text-transform:none; letter-spacing:0; color:var(--ink); margin-bottom:4px; }
+  dialog label { display:block; font-size:13px; color:var(--mut); margin:12px 0 4px; }
+  dialog select, dialog input[type=text] { width:100%; }
+  dialog .acts { justify-content:flex-end; margin-top:18px; }
+  .opcs button { display:block; width:100%; text-align:left; margin-top:6px; }
+</style>
+</head>
+<body>
+<div id="off">Sem conexão com o agente. Confira se a janela do INICIAR.bat está aberta.</div>
+<header>
+  <h1>Painel do agente</h1>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tAprov" aria-selected="true">Aprovações <span id="nPend"></span></button>
+    <button role="tab" id="tFunil" aria-selected="false">Funil</button>
+  </div>
+  <span class="sp"></span>
+  <span id="negocios" style="display:flex;gap:14px;flex-wrap:wrap"></span>
+  <button id="bAssumir">+ Assumir um lead</button>
+  <button id="todas" class="pri" hidden>Aprovar todas</button>
+</header>
+<main>
+  <div id="vAprov">
+    <section>
+      <h2>Aguardando você</h2>
+      <div id="pend"></div>
+    </section>
+    <aside>
+      <div class="card"><h2>Conversas</h2><div id="conv"></div></div>
+      <div class="card"><h2>Atividade recente</h2><div id="log"></div></div>
+    </aside>
+  </div>
+  <div id="vFunil" hidden>
+    <div class="fbar">
+      <label class="neg">Quadro <select id="fNeg"></select></label>
+      <span class="tag" id="fInfo"></span>
+    </div>
+    <div class="cols" id="cols"></div>
+    <div class="card" style="margin-top:16px">
+      <h2>Conversas que o agente ignorou (não pareciam lead)</h2>
+      <div id="ign"></div>
+    </div>
+  </div>
+</main>
+
+<dialog id="dAssumir">
+  <h2>Assumir um lead</h2>
+  <div class="tag">O agente passa a atender essa conversa e cria o cartão no Trello.</div>
+  <label for="aQ">Número com DDD ou nome da conversa</label>
+  <input type="text" id="aQ" placeholder="51 99999-8888 ou Nome">
+  <label for="aN">É lead de quê?</label>
+  <select id="aN"><option value="imovel">🏠 Imóvel</option><option value="mml">⚡ MML Engenharia</option><option value="solar">⚡ MML Solar</option></select>
+  <div class="erro" id="aErro" style="margin-top:10px"></div>
+  <div class="opcs" id="aOpc"></div>
+  <div class="acts"><button id="aCancel">Cancelar</button><button class="pri" id="aOk">Assumir</button></div>
+</dialog>
+
+<dialog id="dRec">
+  <h2>Reclassificar lead</h2>
+  <div class="tag" id="rNome"></div>
+  <label for="rEtapa">Etapa no Trello</label><select id="rEtapa"></select>
+  <label for="rQual">Qualidade</label>
+  <select id="rQual"><option value="">Automática (agente decide)</option><option value="A">A · pronto para visitar ou fechar</option><option value="B">B · interesse real, falta informação</option><option value="C">C · curioso / vago</option><option value="D">D · fora do perfil ou desistiu</option></select>
+  <label for="rNeg">Negócio</label>
+  <select id="rNeg"><option value="imovel">🏠 Imóvel</option><option value="mml">⚡ MML Engenharia</option><option value="solar">⚡ MML Solar</option><option value="nao">🚫 Não é lead (arquivar e ignorar)</option></select>
+  <div id="rModoBox"><label for="rModo">Atendimento</label>
+  <select id="rModo"><option value="padrao">Padrão</option><option value="auto">Aprovada: agente segue sozinho</option><option value="aprovar">Sempre me perguntar</option><option value="pausada">Pausada: eu atendo</option></select></div>
+  <div class="erro" id="rErro" style="margin-top:10px"></div>
+  <div class="acts"><button id="rCancel">Cancelar</button><button class="pri" id="rOk">Salvar</button></div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+const rascunhos = {};
+let ultimo = '', ultFunil = '', funil = null, aba = 'aprov';
+const MODOS = [['padrao', 'Padrão'], ['auto', 'Aprovada: agente segue sozinho'], ['aprovar', 'Sempre me perguntar'], ['pausada', 'Pausada: eu atendo']];
+
+async function api(acao, dados) {
+  const r = await fetch('/api/' + acao, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Painel': '1' }, body: JSON.stringify(dados || {}) });
+  return r.json();
+}
+const quando = (ts) => {
+  if (!ts) return 'sem mensagens';
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 60) return `há ${Math.max(m, 1)} min`;
+  if (m < 48 * 60) return `há ${Math.round(m / 60)} h`;
+  return `há ${Math.round(m / 1440)} dias`;
+};
+const hora = (ts) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const recarregar = () => { ultimo = ''; ultFunil = ''; atualizar(); carregarFunil(); };
+
+/* ---------- reclassificar ---------- */
+let rec = null;
+function achaCard(ref) { // ref: { cardId } ou { telefone }
+  for (const n of (funil ? funil.negocios : [])) for (const c of n.cards) if ((ref.cardId && c.cardId === ref.cardId) || (ref.telefone && c.telefone === ref.telefone)) return { n, c };
+  return null;
+}
+async function abrirRec(ref) {
+  if (!funil) await carregarFunil();
+  let a = achaCard(ref);
+  if (!a) { await carregarFunil(true); a = achaCard(ref); }
+  if (!a) return alertar('Não achei o cartão deste lead no Trello.');
+  rec = a;
+  $('rNome').textContent = `${a.c.nome} · ${a.c.telefone}`;
+  $('rEtapa').replaceChildren(...[['', 'Automática (agente decide)'], ...a.n.etapas.map((e) => [e.k, e.nome])].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
+  $('rEtapa').value = a.c.etapaFixa ? a.c.etapa : '';
+  $('rEtapa').options[0].textContent = `Automática (hoje: ${(a.n.etapas.find((e) => e.k === a.c.etapa) || {}).nome || a.c.etapa})`;
+  $('rQual').value = a.c.qualidadeFixa ? a.c.qualidade : '';
+  $('rQual').options[0].textContent = `Automática (hoje: ${a.c.qualidade || 'sem nota'})`;
+  $('rNeg').value = a.c.negocio;
+  $('rModoBox').hidden = !a.c.chatId; $('rModo').value = a.c.modo || 'padrao';
+  $('rErro').textContent = ''; $('dRec').showModal();
+}
+function alertar(t) { $('fInfo').textContent = t; setTimeout(() => { $('fInfo').textContent = ''; }, 5000); }
+$('rCancel').onclick = () => $('dRec').close();
+$('rOk').onclick = async () => {
+  const { n, c } = rec; const d = { k: n.k, cardId: c.cardId };
+  const et = $('rEtapa').value, q = $('rQual').value;
+  if (et !== (c.etapaFixa ? c.etapa : '')) d.etapa = et;
+  if (q !== (c.qualidadeFixa ? c.qualidade : '')) d.qualidade = q;
+  if ($('rNeg').value !== c.negocio) d.negocio = $('rNeg').value;
+  $('rOk').disabled = true;
+  let r = { ok: true };
+  if ('etapa' in d || 'qualidade' in d || d.negocio) r = await api('reclassificar', d);
+  if (r.ok && c.chatId && $('rModo').value !== c.modo && !d.negocio) r = await api('conversa', { chatId: c.chatId, modo: $('rModo').value });
+  $('rOk').disabled = false;
+  if (!r.ok) { $('rErro').textContent = r.erro || 'Não deu certo.'; return; }
+  $('dRec').close(); recarregar();
+};
+const botaoMais = (ref) => { const b = el('button', 'mais', '⋯'); b.title = 'Reclassificar lead'; b.setAttribute('aria-label', 'Reclassificar lead'); b.onclick = () => abrirRec(ref); return b; };
+
+/* ---------- assumir ---------- */
+$('bAssumir').onclick = () => { $('aQ').value = ''; $('aErro').textContent = ''; $('aOpc').replaceChildren(); $('dAssumir').showModal(); $('aQ').focus(); };
+$('aCancel').onclick = () => $('dAssumir').close();
+async function assumir(query) {
+  $('aOk').disabled = true; $('aErro').textContent = ''; $('aOpc').replaceChildren();
+  const r = await api('assumir', { query, negocio: $('aN').value });
+  $('aOk').disabled = false;
+  if (r.ok) { $('dAssumir').close(); return recarregar(); }
+  $('aErro').textContent = r.erro || 'Não deu certo.';
+  if (r.opcoes) $('aOpc').replaceChildren(...r.opcoes.map((o) => { const b = el('button', '', `${o.nome} · ${o.telefone}`); b.onclick = () => assumir(o.telefone); return b; }));
+}
+$('aOk').onclick = () => assumir($('aQ').value);
+$('aQ').onkeydown = (e) => { if (e.key === 'Enter') assumir($('aQ').value); };
+
+/* ---------- aprovações ---------- */
+function cartao(p, max) {
+  const c = el('div', 'card');
+  const top = el('div', 'top');
+  top.append(el('span', 'nome', p.nome), el('span', 'tag', p.tag));
+  if (p.kind === 'question') top.append(el('span', 'pill', 'dúvida do agente'));
+  if (p.followup) top.append(el('span', 'pill', `retomada ${p.followup}/${max}`));
+  if (p.auto) top.append(el('span', 'pill auto', 'envio automático em instantes'));
+  if (p.fotos) top.append(el('span', 'pill auto', '+ fotos'));
+  if (p.cardId) top.append(botaoMais({ cardId: p.cardId }));
+  c.append(top);
+  c.append(el('div', 'lead', p.kind === 'question' ? p.pergunta : (p.leadMsg || '(sem mensagem)')));
+  const ta = el('textarea');
+  ta.value = rascunhos[p.code] ?? p.resposta;
+  ta.placeholder = p.kind === 'question' ? 'Sua resposta para o agente (vai para a ficha)' : 'Escreva a resposta para o lead';
+  ta.oninput = () => { rascunhos[p.code] = ta.value; };
+  c.append(ta);
+  const acts = el('div', 'acts'); const erro = el('span', 'erro');
+  const ok = el('button', 'pri', p.kind === 'question' ? 'Responder' : 'Aprovar e enviar');
+  const enviar = async (forcar) => {
+    ok.disabled = true; erro.textContent = '';
+    const r = p.kind === 'question' ? await api('responder', { code: p.code, texto: ta.value })
+      : await api('aprovar', { code: p.code, texto: ta.value, forcar });
+    if (r.ok) { delete rascunhos[p.code]; return recarregar(); }
+    ok.disabled = false; erro.textContent = r.erro || 'Não deu certo.';
+    if (r.limite) { const f = el('button', '', 'Enviar mesmo assim'); f.onclick = () => enviar(true); erro.after(f); }
+  };
+  ok.onclick = () => enviar(false);
+  const nao = el('button', 'txt', 'Descartar');
+  nao.onclick = async () => { await api('descartar', { code: p.code }); delete rascunhos[p.code]; recarregar(); };
+  acts.append(ok, nao, erro);
+  c.append(acts);
+  return c;
+}
+const seletorModo = (c) => {
+  const s = el('select'); s.setAttribute('aria-label', 'Atendimento de ' + c.nome);
+  MODOS.forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o); });
+  s.value = c.modo; s.onchange = async () => { await api('conversa', { chatId: c.chatId, modo: s.value }); recarregar(); };
+  return s;
+};
+function desenhar(e) {
+  const pend = e.pend.slice().sort((a, b) => b.ts - a.ts);
+  $('pend').replaceChildren(...(pend.length ? pend.map((p) => cartao(p, e.maxFollowup)) : [el('div', 'vazio', 'Nada aguardando. O agente está cuidando das conversas.')]));
+  const nd = pend.filter((p) => p.kind === 'draft' && p.resposta).length;
+  $('todas').hidden = nd < 2 || aba !== 'aprov'; $('todas').textContent = `Aprovar todas (${nd})`;
+  $('nPend').textContent = pend.length ? `(${pend.length})` : '';
+  document.title = (pend.length ? `(${pend.length}) ` : '') + 'Painel do agente';
+  $('negocios').replaceChildren(...e.negocios.map((n) => {
+    const w = el('label', 'neg', n.nome + ' ');
+    const s = el('select');
+    [['conhecidas', 'responde sozinho o que sabe'], ['sim', 'responde tudo sozinho'], ['nao', 'sempre pede aprovação']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o); });
+    if (n.modo === 'gradual') { const o = el('option', '', 'gradual'); o.value = 'gradual'; s.append(o); }
+    s.value = n.modo; s.onchange = async () => { await api('negocio', { k: n.k, modo: s.value }); recarregar(); };
+    w.append(s); return w;
+  }));
+  $('conv').replaceChildren(...(e.conversas.length ? e.conversas.map((c) => {
+    const d = el('div', 'conv');
+    const st = [c.tag, c.leadPorUltimo ? 'lead falou por último' : 'aguardando o lead', quando(c.ultima)];
+    if (c.visita) st.push('visita: ' + c.visita);
+    if (c.encerrado) st.push('retomadas encerradas'); else if (c.followups) st.push(`retomada ${c.followups}/${e.maxFollowup}`);
+    d.append(el('span', 'nome', c.nome), seletorModo(c), botaoMais({ telefone: c.telefone }), el('small', '', st.join(' · ')));
+    return d;
+  }) : [el('div', 'vazio', 'Nenhuma conversa de lead ainda.')]));
+  $('log').replaceChildren(...(e.atividade.length ? e.atividade.map((a) => { const d = el('div', 'log'); d.append(el('b', '', hora(a.ts)), document.createTextNode(a.text.replace(/```/g, ''))); return d; })
+    : [el('div', 'vazio', 'Sem atividade desde que o agente foi ligado.')]));
+}
+
+/* ---------- funil ---------- */
+function desenharFunil() {
+  if (!funil) return;
+  const sel = $('fNeg');
+  if (!sel.options.length) funil.negocios.forEach((n) => { const o = el('option', '', n.nome); o.value = n.k; sel.append(o); });
+  const n = funil.negocios.find((x) => x.k === sel.value) || funil.negocios[0];
+  $('cols').replaceChildren(...n.etapas.map((et) => {
+    const cards = n.cards.filter((c) => c.etapa === et.k).sort((a, b) => b.ultima - a.ultima);
+    const col = el('div', 'col'); const h = el('h3'); h.append(el('span', '', et.nome), el('span', '', String(cards.length))); col.append(h);
+    cards.forEach((c) => {
+      const f = el('div', 'fc'); const top = el('div', 'top');
+      top.append(el('span', 'nome', c.nome || c.telefone), botaoMais({ cardId: c.cardId }));
+      const pills = el('div', 'pills');
+      if (c.qualidade) pills.append(el('span', 'pill q' + c.qualidade, 'Qualidade ' + c.qualidade + (c.qualidadeFixa ? ' 🔒' : '')));
+      if (n.k === 'mml') pills.append(el('span', 'pill auto', c.frente === 'solar' ? 'Solar' : 'Engenharia'));
+      if (c.modo === 'auto') pills.append(el('span', 'pill auto', 'agente sozinho'));
+      if (c.modo === 'pausada') pills.append(el('span', 'pill', 'pausada'));
+      if (c.modo === 'aprovar') pills.append(el('span', 'pill', 'sempre perguntar'));
+      if (c.visita) pills.append(el('span', 'pill auto', '📅 ' + c.visita));
+      if (c.etapaFixa) pills.append(el('span', 'pill', 'etapa 🔒'));
+      f.append(top, el('small', '', `${c.telefone} · ${quando(c.ultima)}`), pills);
+      col.append(f);
+    });
+    if (!cards.length) col.append(el('div', 'vazio', '—'));
+    return col;
+  }));
+  $('ign').replaceChildren(...(funil.ignoradas.length ? funil.ignoradas.map((i) => {
+    const d = el('div', 'ign'); const a = el('div');
+    a.append(el('span', 'nome', `${i.nome} `), el('span', 'tag', `${i.telefone} · ${quando(i.ts)}`), el('br'), el('small', '', i.msg));
+    const b = el('div', 'acts'); b.style.marginTop = '0';
+    [['imovel', '🏠 Imóvel'], ['mml', '⚡ MML'], ['solar', '⚡ Solar']].forEach(([k, t]) => { const x = el('button', '', 'Assumir: ' + t); x.onclick = async () => { x.disabled = true; await api('assumir-ignorada', { code: i.code, negocio: k }); recarregar(); }; b.append(x); });
+    const x = el('button', 'txt', 'Dispensar'); x.onclick = async () => { await api('dispensar-ignorada', { code: i.code }); recarregar(); }; b.append(x);
+    d.append(a, b); return d;
+  }) : [el('div', 'vazio', 'Nenhuma conversa ignorada.')]));
+}
+$('fNeg').onchange = desenharFunil;
+async function carregarFunil(forcar) {
+  if (aba !== 'funil' && !forcar && funil) return;
+  try {
+    const f = await (await fetch('/api/funil')).json();
+    const chave = JSON.stringify(f);
+    funil = f;
+    if (chave !== ultFunil && !document.querySelector('dialog[open]')) { ultFunil = chave; desenharFunil(); }
+  } catch { /* o aviso de conexão já aparece em atualizar() */ }
+}
+
+/* ---------- abas e ciclo ---------- */
+function trocar(a) {
+  aba = a;
+  $('tAprov').setAttribute('aria-selected', a === 'aprov'); $('tFunil').setAttribute('aria-selected', a === 'funil');
+  $('vAprov').hidden = a !== 'aprov'; $('vFunil').hidden = a !== 'funil';
+  ultimo = ''; atualizar(); if (a === 'funil') carregarFunil(true);
+}
+$('tAprov').onclick = () => trocar('aprov'); $('tFunil').onclick = () => trocar('funil');
+async function atualizar() {
+  try {
+    const e = await (await fetch('/api/estado')).json();
+    $('off').style.display = 'none';
+    const chave = JSON.stringify([e.pend, e.conversas.map((c) => [c.chatId, c.modo, c.followups, c.encerrado, c.leadPorUltimo, c.visita]), e.negocios, e.atividade.length && e.atividade[0].ts]);
+    const editando = (document.activeElement && ['TEXTAREA', 'SELECT', 'INPUT'].includes(document.activeElement.tagName)) || document.querySelector('dialog[open]');
+    if (chave !== ultimo && !editando) { ultimo = chave; desenhar(e); }
+  } catch { $('off').style.display = 'block'; }
+}
+$('todas').onclick = async () => { $('todas').disabled = true; await api('aprovar-todas'); $('todas').disabled = false; recarregar(); };
+atualizar(); carregarFunil(true);
+if (location.hash === '#funil') trocar('funil');
+setInterval(atualizar, 4000); setInterval(() => carregarFunil(), 15000);
+</script>
+</body>
+</html>

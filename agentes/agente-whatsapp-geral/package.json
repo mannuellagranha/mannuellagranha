@@ -1,14 +1,19 @@
 {
   "name": "agente-whatsapp-geral",
-  "version": "0.1.0",
-  "description": "AGENTE WHATSAPP GERAL: junta o observador do WhatsApp e as respostas de imoveis e da MML Engenharia num processo so, com modulos que ligam e desligam no config.env.",
-  "private": true,
+  "version": "1.1.0",
+  "description": "AGENTE WHATSAPP GERAL: observador do WhatsApp e respostas de imoveis e da MML Engenharia, no WhatsApp Web + Trello + Claude",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "test": "node --test"
   },
-  "engines": {
-    "node": ">=18"
-  }
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.10.0",
+    "dotenv": "^18.0.10",
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "github:wwebjs/whatsapp-web.js#38eb45b2759450cc6fccb6a7a3f2cbc3bdb87db2"
+  },
+  "type": "commonjs",
+  "private": true
 }

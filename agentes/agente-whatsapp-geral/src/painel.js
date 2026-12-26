@@ -1,0 +1,47 @@
+// Painel local de aprovação: http://localhost:PORTA (só acessível neste computador)
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+function iniciarPainel(agent, { porta, log }) {
+  const html = () => fs.readFileSync(path.join(__dirname, 'painel.html'), 'utf8');
+  const json = (res, code, obj) => {
+    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(obj));
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      // só aceita chamadas feitas a partir deste computador
+      const host = (req.headers.host || '').split(':')[0];
+      if (!['localhost', '127.0.0.1'].includes(host)) return json(res, 403, { ok: false });
+
+      if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(html());
+      }
+      if (req.method === 'GET' && req.url === '/api/estado') return json(res, 200, agent.painelEstado());
+      if (req.method === 'GET' && req.url === '/api/funil') return json(res, 200, await agent.painelFunil());
+
+      if (req.method === 'POST' && req.url.startsWith('/api/')) {
+        if (req.headers['x-painel'] !== '1') return json(res, 403, { ok: false }); // bloqueia páginas de terceiros
+        let body = '';
+        for await (const chunk of req) { body += chunk; if (body.length > 1e5) return json(res, 413, { ok: false }); }
+        const dados = body ? JSON.parse(body) : {};
+        const r = await agent.painelAcao(req.url.slice(5), dados);
+        return json(res, 200, r);
+      }
+      return json(res, 404, { ok: false });
+    } catch (e) {
+      log.error('Erro no painel', e);
+      return json(res, 500, { ok: false, erro: e.message });
+    }
+  });
+
+  return new Promise((resolve) => {
+    server.on('error', (e) => { log.error(`Painel não iniciou (porta ${porta}): ${e.message}`); resolve(null); });
+    server.listen(porta, '127.0.0.1', () => resolve({ server, url: `http://localhost:${porta}` }));
+  });
+}
+
+module.exports = { iniciarPainel };

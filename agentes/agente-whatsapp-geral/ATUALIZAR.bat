@@ -10,21 +10,21 @@ for /f %%i in ('git rev-parse HEAD') do set ANTES=%%i
 echo Baixando a versao nova...
 git pull --ff-only
 if errorlevel 1 goto erro_pull
-call npm install
+call npm install --omit=dev
 if errorlevel 1 goto erro_testes
 echo Rodando os testes...
 call npm test
 if errorlevel 1 goto erro_testes
 
 echo.> reiniciar.flag
-echo [OK] Atualizado e testado. Se o agente estiver rodando pelo INICIAR.bat, ele reinicia sozinho em ate 40 segundos.
+echo [OK] Atualizado e testado. Se o agente estiver rodando pelo INICIAR.bat, ele reinicia sozinho em cerca de 1 minuto.
 pause
 exit /b 0
 
 :erro_testes
 echo [ERRO] A versao nova falhou. Voltando para a versao anterior %ANTES%...
 git reset --keep %ANTES%
-call npm install
+call npm install --omit=dev
 echo O agente em execucao NAO foi reiniciado. Mande a saida acima para o Claude.
 pause
 exit /b 1

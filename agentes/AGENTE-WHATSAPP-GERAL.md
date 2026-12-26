@@ -31,56 +31,41 @@ As sessões na nuvem não alcançam os PCs, então nada foi lido nem alterado di
 - **Funcionamento:** em 26/12 ele estava rodando. A última conexão no log é de 26/12. As falhas de chave da API do Claude, de 17/12 a 24/12, pararam depois da troca do `config.env` em 24/12.
 - **O Agente de documentos** (`agente-documentos-mml`) usa o mesmo número do WhatsApp, conectado como outro aparelho. Ele continua fora deste agente.
 
-## Decisões em aberto
+## Decisões
 
-1. **Caminho da migração.** O plano previa juntar agentes separados. As três funções já estão juntas num processo, então:
-   - **A.** Trazer o agente atual para o repositório quase como está, com os dados do negócio tirados do código e passados para o `config.env`. Também ganha o `ATUALIZAR.bat` por `git pull`, e os 61 testes continuam valendo.
-   - **B.** Reescrever o agente atual nos três módulos do esqueleto (`observador`, `imovel`, `mml`), com núcleo e roteador novos.
-2. **Repositório público.** O `mannuellagranha/mannuellagranha` é público. O código do agente atual traz, como valores padrão, IDs de quadros e listas do Trello e dados do negócio. Antes de qualquer commit com esse código, é preciso escolher uma de duas saídas:
-   - tornar o repositório privado;
-   - tirar esses dados do código.
+1. **Caminho da migração: A (decidido em 26/12/2026).** O agente atual foi trazido para o repositório quase como estava,
+   na pasta `agentes/agente-whatsapp-geral/` (versão 1.1.0). O esqueleto de módulos (caminho B) foi retirado;
+   ele continua no histórico do git, no commit `4388c61`. As mudanças em relação ao agente antigo:
+   - os IDs do Trello e o valor do imóvel saíram do código e ficam só no `config.env`. Sem eles, o agente não inicia e diz qual chave falta;
+   - os testes não leem o `config.env` de verdade, e os dados que pareciam reais (um lead e os valores do imóvel) viraram valores fictícios;
+   - o `ATUALIZAR.bat` usa `git pull`, roda os testes e, se algum falhar, volta para a versão anterior. Se tudo passar, o agente reinicia sozinho;
+   - o `TRAZER-DA-PASTA-ANTIGA.bat` copia da pasta antiga o `config.env`, os `dados` (com a sessão do WhatsApp) e as orientações, sem alterar a pasta antiga;
+   - o projeto tem 69 testes: os 61 do agente antigo e 8 do script de troca de pasta.
+2. **Repositório público.** O código que foi para o repositório não tem IDs, chaves, números nem dados de clientes.
+   Ele ainda traz o primeiro nome do dono e a descrição dos negócios nos textos que o agente usa para responder.
+   Tornar o repositório privado continua sendo uma decisão do usuário.
 
-## Estrutura proposta (caminho B)
+## Troca no PC (ainda não feita; depende do usuário)
 
-O `ATUALIZAR.bat` depende de `git pull`, então a pasta do agente fica dentro de um clone do repositório:
+1. **Clonar o repositório:**
+   - **Se ainda não houver o clone:** `git clone -b claude/blissful-edison-btxdoq https://github.com/mannuellagranha/mannuellagranha.git E:\IA\Claude\mannuellagranha`
+   - **Se o clone já existir:** rode `git pull` nele.
+2. Faça um backup da pasta antiga e feche a janela do agente antigo.
+3. Em `E:\IA\Claude\mannuellagranha\agentes\agente-whatsapp-geral`, rode o `TRAZER-DA-PASTA-ANTIGA.bat`.
+4. Rode o `INICIAR.bat` e confira a linha `Conectado como ...`.
+5. Depois de validar, renomeie a pasta antiga com o sufixo `-ANTIGO-AAAA-MM-DD`. Não apague.
 
-```
-E:\IA\Claude\mannuellagranha\agentes\agente-whatsapp-geral\
-  INICIAR.bat          ← um só, inicia tudo
-  ATUALIZAR.bat        ← um só (git pull + npm install + testes)
-  config.env           ← chaves unificadas + liga/desliga por módulo
-  src\
-    index.js           ← conexão WhatsApp única, vigia de reinício, roteador
-    modulos\
-      observador\      ← src/observador.js do agente atual
-      imovel\          ← negócio "imovel" de src/agent.js
-      mml\             ← negócio "mml" de src/agent.js (frentes engenharia e solar)
-  dados\<modulo>\      ← estado de cada módulo separado
-  dados\_conexoes\<id>\← sessão do WhatsApp
-  test\
-```
-
-`config.env`:
-```
-MODULO_OBSERVADOR=nao
-MODULO_IMOVEL=sim
-MODULO_MML=sim
-```
-
-O esqueleto já está no repositório, em `agentes/agente-whatsapp-geral/`. Ele tem 32 testes, que passam, e os três módulos ainda estão marcados como `migrado: false`.
-Ainda não há adaptador de conexão real, então o esqueleto não conecta ao WhatsApp. Detalhes no [README do agente](agente-whatsapp-geral/README.md).
-
-## Regras da migração
+## Regras
 
 - O Agente de documentos fica separado e intocado até segunda ordem.
-- A conexão com o WhatsApp é uma só, porque as três funções usam o mesmo número.
-- Antes de mexer, faça um backup completo da pasta do agente atual no PC, com `config.env`, `dados/` e a sessão do WhatsApp. Confira que o backup tem o mesmo número de arquivos da origem.
-- Os 61 testes do agente atual precisam passar na versão nova antes de desligar a antiga.
-- A pasta antiga não é apagada. Ela fica renomeada com o sufixo `-ANTIGO-AAAA-MM-DD` até a validação.
+- A conexão com o WhatsApp é uma só, porque as três funções usam o mesmo número. Nunca deixe o agente antigo e o novo abertos ao mesmo tempo.
+- Antes de trocar no PC, faça um backup da pasta do agente antigo com `config.env`, `dados/` e a sessão do WhatsApp.
+- Os testes do agente precisam passar antes de qualquer troca.
+- A pasta antiga não é apagada.
 - Não desligar o agente atual nem conectar o novo ao WhatsApp real sem perguntar ao usuário.
-- Nunca fazer commit de `config.env`, `dados/`, `logs/`, sessões do WhatsApp, chaves ou tokens.
+- Nunca fazer commit de `config.env`, `dados/`, `logs/`, sessões do WhatsApp, chaves, tokens, IDs do Trello ou dados de clientes.
 
 ## Pedido para a sessão no PC
 
-**Suspenso.** O pedido de 18/12 mandava migrar o "MML Solar" e o "AgenteMML", que são o Agente de documentos, e foi retirado.
-Ele será reescrito depois das duas decisões acima.
+O pedido de 18/12 foi retirado, porque mandava migrar o "MML Solar" e o "AgenteMML", que são o Agente de documentos.
+A troca no PC segue os passos da seção "Troca no PC".

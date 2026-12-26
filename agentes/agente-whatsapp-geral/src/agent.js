@@ -1,0 +1,1075 @@
+// Lógica do agente, independente do WhatsApp:
+// mensagem → triagem (imóvel / MML Engenharia / MML Solar / outro) → CRM certo no Trello →
+// sugestão do Claude → aprovação do Mannuel → envio → aprendizado
+const config = require('./config');
+
+// Comandos começam com * (ex.: *ok 15). Na mensagem, aparecem em monoespaçado para o * ficar visível.
+const C = (x) => '```*' + x + '```';
+
+const HELP = [
+  'Comandos (sempre começando com *):',
+  `• ${C('ok 15')} → aprova e envia a sugestão 15 (${C('ok')} sozinho = a mais recente)`,
+  `• ${C('15 seu texto')} → envia a SUA versão para o lead (eu aprendo com ela)`,
+  `• ${C('16 resposta')} → responde à minha dúvida 16; guardo na ficha e refaço a sugestão`,
+  `• ${C('não 15')} → descarta a sugestão 15`,
+  `• ${C('forçar 15')} → envia mesmo passando do limite de mensagens sem resposta no dia`,
+  `• ${C('assumir 15 imovel')} → assume o lead do aviso 15 e inclui no CRM do imóvel (ou ${C('assumir 15 mml')} / ${C('assumir 15 solar')})`,
+  `• ${C('assumir 51999998888 mml')} ou ${C('assumir Nome mml')} → assume qualquer conversa pelo número ou nome`,
+  `• ${C('pausar 51999998888')} → você atende; eu só registro no Trello · ${C('retomar 51999998888')} volta`,
+  `• ${C('info imovel: texto')} / ${C('info mml: texto')} → acrescenta informação à ficha`,
+  `• ${C('aprender imovel: texto')} / ${C('aprender mml: texto')} → orientação de atendimento`,
+  `• ${C('fotos 15')} → envia as fotos do Trello para o lead do aviso 15`,
+  `• ${C('simular 3000 01/01/1990')} (ou ${C('simular 3000 35')} com a idade) → simula na CAIXA e mostra o resultado só para você`,
+  `• ${C('pendentes')} → lista o que está aguardando você`,
+  `• ${C('status')} → mostra quanto eu já aprendi e se estou respondendo sozinho`,
+  `• ${C('autonomia imovel nao')} (sempre pede aprovação) / ${C('autonomia imovel conhecidas')} (responde sozinho o que sabe) → muda a autonomia de um negócio`,
+  'Observador de pendências (quando OBSERVADOR=sim no config.env):',
+  `• ${C('pendencias')} → lista as pendências do WhatsApp em aberto · ${C('resolvido 7')} → fecha a pendência 7`,
+  `• ${C('privado 51999998888')} → exclui esse contato do observador · ${C('observar 51999998888')} → volta a observar`,
+  `• ${C('observar')} → situação do observador · ${C('observar 12')} / ${C('observar 12 nao')} → confirma ou recusa grupo parecido com cliente`,
+  'Mensagens sem * no início são ignoradas (pode usar este chat para anotações).',
+].join('\n');
+
+const KIND = { audio: 'um áudio', ptt: 'um áudio', image: 'uma imagem', video: 'um vídeo', document: 'um documento',
+  sticker: 'uma figurinha', location: 'uma localização', vcard: 'um contato' };
+
+const ROTA_POR_CATEGORIA = {
+  imovel: { negocio: 'imovel', frente: null },
+  mml_engenharia: { negocio: 'mml', frente: 'engenharia' },
+  mml_solar: { negocio: 'mml', frente: 'solar' },
+};
+
+function rotaDoTexto(s) {
+  const t = (s || '').toLowerCase();
+  if (/im[oó]vel|casa|apto/.test(t)) return ROTA_POR_CATEGORIA.imovel;
+  if (/solar/.test(t)) return ROTA_POR_CATEGORIA.mml_solar;
+  if (/mml|eng/.test(t)) return ROTA_POR_CATEGORIA.mml_engenharia;
+  return null;
+}
+
+const spParts = (ts) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false, weekday: 'short' })
+  .formatToParts(new Date(ts)).map((x) => [x.type, x.value]));
+const diaSP = (ts) => { const p = spParts(ts); return `${p.year}-${p.month}-${p.day}`; };
+const WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+const now = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
+  hour: '2-digit', minute: '2-digit' });
+const isText = (k) => k === 'chat' || k === 'text';
+// avisos automáticos do WhatsApp que versões antigas gravaram no Trello: não entram no histórico enviado ao Claude
+const RUIDO = /\[(?:enviou )?(?:notification_template|automated_greeting_message|protocol|e2e_notification|ciphertext)[^\]]*\]/;
+const limpar = (linhas) => linhas.filter((l) => !RUIDO.test(l));
+
+/** Semelhança 0..1 entre dois textos (palavras em comum). Ajuste de vírgula ou emoji conta como aprovação. */
+function semelhanca(a, b) {
+  const tok = (x) => (x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+  const ta = tok(a); const tb = tok(b);
+  if (!ta.length && !tb.length) return 1;
+  const cont = new Map();
+  for (const w of ta) cont.set(w, (cont.get(w) || 0) + 1);
+  let comum = 0;
+  for (const w of tb) if (cont.get(w) > 0) { comum++; cont.set(w, cont.get(w) - 1); }
+  return (2 * comum) / (ta.length + tb.length);
+}
+
+class Agent {
+  /**
+   * @param wa    { sendToLead(chatId, text), notifyOwner(text) }
+   * @param crms  { imovel: TrelloCRM, mml: TrelloCRM }
+   */
+  constructor({ wa, crms, brain, store, log = console }) {
+    Object.assign(this, { wa, crms, brain, store, log });
+    this.buffers = new Map();
+    this.store.data.route ||= {};
+    this.store.data.ignored ||= [];
+    this.store.data.paused ||= [];
+    this.store.data.conv ||= {};
+    this.store.data.stats ||= {};      // negócio -> [{ ts, r: 'aprovada'|'editada'|'descartada'|'manual'|'vetada' }]
+    this.store.data.autonomia ||= {};  // negócio -> 'nao'|'gradual'|'sim' (sobrepõe o config.env)
+    this.timers = new Map();
+    this.store.data.manual ||= {};     // cartão -> { etapa?, qualidade? } fixados por você no painel
+    this.store.data.autoConv ||= {};   // conversa -> true (agente responde sozinho) | false (sempre pedir aprovação)
+    this.atividade = [];               // últimas ações, mostradas no painel
+    this.painel = null;                // endereço do painel local, quando ligado
+    this.store.data.chatOfKey ||= {};  // telefone -> id da conversa (o WhatsApp usa dois ids para a mesma pessoa)
+    this.recentes = new Map();         // telefone|texto -> horário (evita processar a mesma mensagem duas vezes)
+    for (const d of this.store.openItems()) { // sugestões vazias criadas por avisos automáticos do WhatsApp
+      if (d.kind === 'draft' && !d.payload.resposta && RUIDO.test(d.payload.leadMsg || '')) this.store.close(d.code, 'expired');
+    }
+    this.clock = () => Date.now(); // substituível nos testes
+    this.store.now = () => this.clock(); // sugestões datadas pelo mesmo relógio do follow-up
+  }
+
+  /**
+   * Aviso de rotina (sugestão, envio feito, aprendizado). Com o painel ligado, fica só no painel; o WhatsApp
+   * recebe no máximo um lembrete a cada 30 min quando há respostas aguardando aprovação.
+   */
+  async _info(text, aguardaAprovacao = false) {
+    this.atividade.unshift({ ts: Date.now(), text });
+    if (this.atividade.length > 80) this.atividade.length = 80;
+    if (!this.painel) return this.wa.notifyOwner(text);
+    if (!aguardaAprovacao || Date.now() - (this.ultLembrete || 0) < 30 * 60e3) return undefined;
+    this.ultLembrete = Date.now();
+    const n = this.store.openItems().filter((i) => i.kind !== 'ignored').length;
+    return this.wa.notifyOwner(`🔔 ${n} resposta(s) aguardando você no painel: ${this.painel}`);
+  }
+
+  /** Estado mostrado no painel. */
+  painelEstado() {
+    const pend = this.store.openItems().filter((i) => i.kind === 'draft' || i.kind === 'question').map((i) => ({
+      code: i.code, kind: i.kind, tag: i.negocio ? this._tag(i) : '', nome: i.payload.cardName || i.payload.leadName || i.key,
+      leadMsg: (i.payload.leadMsg || '').replace(/📩 Lead \([^)]*\): /g, ''), resposta: i.payload.resposta || '',
+      pergunta: i.payload.pergunta || '', followup: i.payload.followup || 0, fotos: Boolean(i.payload.fotos),
+      auto: Boolean(i.payload.auto), ts: i.ts, chatId: i.chatId, cardId: i.cardId || '', k: i.negocio || '' }));
+    const conversas = Object.entries(this.store.data.route).filter(([, r]) => r.key).map(([chatId, r]) => {
+      const c = this.store.data.conv[chatId] || {};
+      const a = this.store.data.autoConv[chatId];
+      return { chatId, nome: r.name || r.key, telefone: r.key, tag: this._tag(r),
+        modo: this.store.data.paused.includes(chatId) ? 'pausada' : a === true ? 'auto' : a === false ? 'aprovar' : 'padrao',
+        ultima: Math.max(c.lastIn || 0, c.lastOut || 0), leadPorUltimo: (c.lastIn || 0) > (c.lastOut || 0),
+        followups: c.followups || 0, encerrado: Boolean(c.encerrado), visita: c.visita || '' };
+    }).sort((x, y) => y.ultima - x.ultima);
+    const negocios = Object.entries(config.NEGOCIOS).map(([k, n]) => ({ k, nome: `${n.emoji} ${n.nome}`, modo: this._modo(k) }));
+    return { pend, conversas, negocios, atividade: this.atividade.slice(0, 40), maxFollowup: config.FOLLOWUP_MAX_DIAS };
+  }
+
+  /** Visão do funil: todas as conversas agrupadas pela etapa em que o cartão está no Trello. */
+  async painelFunil() {
+    const NOMES = { novo: 'Novo lead', conversa: 'Em conversa', qualificado: 'Qualificado', visita: 'Visita', proposta: 'Proposta',
+      fechado: 'Fechado', perdido: 'Perdido' };
+    const negocios = [];
+    for (const [k, n] of Object.entries(config.NEGOCIOS)) {
+      const crm = this.crms[k];
+      const cards = crm.quadro ? await crm.quadro() : [];
+      negocios.push({ k, nome: `${n.emoji} ${n.nome}`, etapas: Object.keys(n.lists).map((e) => ({ k: e, nome: NOMES[e] || e })),
+        cards: cards.map((c) => {
+          const telefone = ((c.nome.split('–').pop() || '').match(/\d{8,}/) || [''])[0];
+          const chatId = this.store.data.chatOfKey[telefone] || '';
+          const conv = this.store.data.conv[chatId] || {};
+          const a = this.store.data.autoConv[chatId];
+          const fixo = this.store.data.manual[c.cardId] || {};
+          return { ...c, nome: c.nome.split('–')[0].trim(), telefone, chatId, negocio: k === 'mml' && c.frente === 'solar' ? 'solar' : k,
+            modo: !chatId ? '' : this.store.data.paused.includes(chatId) ? 'pausada' : a === true ? 'auto' : a === false ? 'aprovar' : 'padrao',
+            etapaFixa: Boolean(fixo.etapa), qualidadeFixa: Boolean(fixo.qualidade), visita: conv.visita || '',
+            followups: conv.followups || 0, encerrado: Boolean(conv.encerrado) };
+        }) });
+    }
+    const ignoradas = this.store.openItems().filter((i) => i.kind === 'ignored').slice(-30).reverse().map((i) => ({
+      code: i.code, nome: i.payload.name || i.key, telefone: i.key, ts: i.ts,
+      msg: (i.payload.msgs || []).join(' ').replace(/📩 Lead \([^)]*\): /g, '').slice(0, 200) }));
+    return { negocios, ignoradas };
+  }
+
+  /** Deixa de tratar a conversa como lead: fecha pendências, tira das retomadas e passa a ignorar. */
+  _naoELead(chatId) {
+    for (const i of this.store.openFor(chatId)) { clearTimeout(this.timers.get(i.code)); this.store.close(i.code, 'dismissed'); }
+    delete this.store.data.route[chatId];
+    delete this.store.data.conv[chatId];
+    delete this.store.data.autoConv[chatId];
+    this.store.data.paused = this.store.data.paused.filter((x) => x !== chatId);
+    if (!this.store.data.ignored.includes(chatId)) this.store.data.ignored.push(chatId);
+    this.store.save();
+  }
+
+  /** Reclassificação feita por você no painel: etapa, qualidade e/ou negócio do lead. */
+  async _reclassificar(d) {
+    const crm = this.crms[d.k];
+    if (!crm) return { ok: false, erro: 'Negócio inválido.' };
+    const card = (await crm.quadro(true)).find((c) => c.cardId === d.cardId);
+    if (!card) return { ok: false, erro: 'Não achei o cartão no Trello.' };
+    const telefone = ((card.nome.split('–').pop() || '').match(/\d{8,}/) || [''])[0];
+    const nome = card.nome.split('–')[0].trim();
+    let chatId = this.store.data.chatOfKey[telefone] || '';
+    const fixo = (this.store.data.manual[card.cardId] ||= {});
+    const feito = [];
+
+    if (d.qualidade !== undefined) {
+      if (['A', 'B', 'C', 'D'].includes(d.qualidade)) { fixo.qualidade = d.qualidade; await crm.setQuality(card.cardId, d.qualidade); feito.push(`qualidade ${d.qualidade}`); }
+      else { delete fixo.qualidade; feito.push('qualidade automática'); }
+    }
+    if (d.etapa !== undefined) {
+      if (config.NEGOCIOS[d.k].lists[d.etapa]) {
+        fixo.etapa = d.etapa; await crm.move(card.cardId, d.etapa); feito.push(`etapa ${d.etapa}`);
+        const conv = chatId && this.store.data.conv[chatId];
+        if (conv) { // Perdido/Fechado param as retomadas; voltar ao funil religa
+          conv.encerrado = ['perdido', 'fechado'].includes(d.etapa);
+          if (!conv.encerrado) conv.followups = 0;
+          if (conv.encerrado) for (const i of this.store.openFor(chatId, 'draft')) this.store.close(i.code, 'expired');
+        }
+      } else { delete fixo.etapa; feito.push('etapa automática'); }
+    }
+    this.store.save();
+    if (feito.length) await crm.comment(card.cardId, `🏷️ Reclassificado pelo Mannuel no painel (${now()}): ${feito.join(', ')}`);
+
+    const atual = d.k === 'mml' && card.frente === 'solar' ? 'solar' : d.k;
+    if (d.negocio === 'nao') { // "Não é lead": arquiva o cartão e o agente para de atender essa conversa
+      await crm.comment(card.cardId, `🚫 Marcado como "não é lead" pelo Mannuel (${now()}).`);
+      await crm.arquivar(card.cardId);
+      delete this.store.data.manual[card.cardId];
+      if (chatId) this._naoELead(chatId); else this.store.save();
+      for (const c of Object.values(this.crms)) if (c.quadro) c.qCache = null;
+      return { ok: true };
+    }
+    if (d.negocio && d.negocio !== atual) {
+      const rota = rotaDoTexto(d.negocio);
+      if (!rota) return { ok: false, erro: 'Negócio inválido.' };
+      if (!chatId) {
+        const achados = this.wa.findChats ? await this.wa.findChats(telefone).catch(() => []) : [];
+        if (achados.length !== 1) return { ok: false, erro: 'Não achei essa conversa no WhatsApp para mudar de negócio.' };
+        chatId = this._canon(achados[0].chatId, telefone);
+      }
+      for (const i of this.store.openFor(chatId)) if (i.kind !== 'ignored') this.store.close(i.code, 'superseded');
+      if (rota.negocio === d.k) { // só troca Engenharia <-> Solar: mesma etiqueta de quadro
+        this.store.data.route[chatId] = { ...(this.store.data.route[chatId] || {}), ...rota, key: telefone, name: nome };
+        this.store.save();
+        if (crm.setFrente) await crm.setFrente(card.cardId, rota.frente);
+        await crm.comment(card.cardId, `🏷️ Frente alterada para ${this._tag(rota)} pelo Mannuel (${now()}).`);
+      } else {
+        delete this.store.data.manual[card.cardId];
+        await crm.comment(card.cardId, `↪️ Movido para o CRM ${this._tag(rota)} pelo Mannuel (${now()}).`);
+        await crm.arquivar(card.cardId);
+        await this._assumirConversa({ chatId, key: telefone, name: nome }, rota);
+      }
+    }
+    for (const c of Object.values(this.crms)) if (c.quadro) c.qCache = null;
+    return { ok: true };
+  }
+
+  /** Ações vindas do painel. Devolve { ok, erro? }. */
+  async painelAcao(acao, d = {}) {
+    if (acao === 'reclassificar') return this._reclassificar(d);
+    if (acao === 'assumir') { // botão "Assumir um lead": número ou nome + negócio
+      const rota = rotaDoTexto(d.negocio);
+      const q = String(d.query || '').trim();
+      if (!rota || !q) return { ok: false, erro: 'Informe o número ou o nome e escolha o negócio.' };
+      const achados = await this.wa.findChats(q);
+      if (!achados.length) return { ok: false, erro: 'Não achei essa conversa no WhatsApp. Tente o número com DDD.' };
+      if (achados.length > 1) return { ok: false, erro: 'Achei mais de uma conversa. Escolha:', opcoes: achados.map((c) => ({ nome: c.name, telefone: c.key })) };
+      await this._assumirConversa(achados[0], rota);
+      for (const c of Object.values(this.crms)) if (c.quadro) c.qCache = null;
+      return { ok: true, nome: achados[0].name };
+    }
+    if (acao === 'assumir-ignorada') {
+      const it = this.store.get(Number(d.code));
+      if (!it || it.kind !== 'ignored' || !rotaDoTexto(d.negocio)) return { ok: false, erro: 'Essa conversa não está mais na lista.' };
+      await this._assumirCodigo(it.code, d.negocio);
+      for (const c of Object.values(this.crms)) if (c.quadro) c.qCache = null;
+      return { ok: true };
+    }
+    if (acao === 'dispensar-ignorada') {
+      const it = this.store.get(Number(d.code));
+      if (it && it.kind === 'ignored') this.store.close(it.code, 'dismissed');
+      return { ok: true };
+    }
+    const item = d.code ? this.store.get(Number(d.code)) : null;
+    if (['aprovar', 'descartar', 'responder'].includes(acao) && !item) return { ok: false, erro: 'Esse item não está mais em aberto.' };
+    if (acao === 'aprovar') {
+      const texto = String(d.texto || '').trim() || item.payload.resposta;
+      if (!texto) return { ok: false, erro: 'Escreva a resposta antes de enviar.' };
+      if (!d.forcar && this._semRespostaHoje(item.chatId) >= config.MAX_SEM_RESPOSTA_DIA) return { ok: false, limite: true, erro: 'Este lead já tem 2 mensagens sem resposta hoje.' };
+      await this._sendToLead(item, texto, texto !== item.payload.resposta, false, true);
+      return this.store.get(item.code) ? { ok: false, erro: 'Não consegui enviar. Veja o registro de atividade.' } : { ok: true };
+    }
+    if (acao === 'descartar') { await this.onOwnerCommand(`*não ${item.code}`); return { ok: true }; }
+    if (acao === 'responder') {
+      if (!String(d.texto || '').trim()) return { ok: false, erro: 'Escreva a resposta.' };
+      await this._answerQuestion(item, String(d.texto).trim());
+      return { ok: true };
+    }
+    if (acao === 'aprovar-todas') {
+      let n = 0;
+      for (const i of this.store.openItems().filter((x) => x.kind === 'draft' && x.payload.resposta)) {
+        if (this._semRespostaHoje(i.chatId) >= config.MAX_SEM_RESPOSTA_DIA) continue;
+        await this._sendToLead(i, i.payload.resposta, false, false, true); n++;
+      }
+      return { ok: true, n };
+    }
+    if (acao === 'conversa') {
+      const { chatId, modo } = d;
+      if (!this.store.data.route[chatId]) return { ok: false, erro: 'Conversa não encontrada.' };
+      this.store.data.paused = this.store.data.paused.filter((x) => x !== chatId);
+      delete this.store.data.autoConv[chatId];
+      if (modo === 'auto') this.store.data.autoConv[chatId] = true;
+      if (modo === 'aprovar') this.store.data.autoConv[chatId] = false;
+      if (modo === 'pausada') this.store.data.paused.push(chatId);
+      this.store.save();
+      if (modo === 'auto') { // libera o que já estava esperando aprovação nessa conversa
+        for (const i of this.store.openFor(chatId, 'draft').filter((x) => x.payload.resposta && !this.store.openFor(chatId, 'question').length)) {
+          if (this._semRespostaHoje(chatId) < config.MAX_SEM_RESPOSTA_DIA) await this._sendToLead(i, i.payload.resposta, false, true);
+        }
+      }
+      return { ok: true };
+    }
+    if (acao === 'negocio') {
+      if (!config.NEGOCIOS[d.k] || !['nao', 'conhecidas', 'sim'].includes(d.modo)) return { ok: false, erro: 'Opção inválida.' };
+      this.store.data.autonomia[d.k] = d.modo; this.store.save();
+      return { ok: true };
+    }
+    return { ok: false, erro: 'Ação desconhecida.' };
+  }
+
+  // ---------------------------------------------------------- autonomia (aprende com suas decisões)
+  _modo(negocio) { return this.store.data.autonomia[negocio] || config.AUTONOMIA; }
+
+  _placar(negocio) {
+    const ult = (this.store.data.stats[negocio] || []).slice(-config.AUTONOMIA_JANELA);
+    const ok = ult.filter((x) => x.r === 'aprovada').length;
+    return { total: ult.length, ok, taxa: ult.length ? ok / ult.length : 0 };
+  }
+
+  _autonomo(negocio) {
+    const modo = this._modo(negocio);
+    if (modo === 'sim' || modo === 'conhecidas') return true;
+    if (modo !== 'gradual') return false;
+    const p = this._placar(negocio);
+    return p.total >= config.AUTONOMIA_MIN_DECISOES && p.taxa >= config.AUTONOMIA_TAXA;
+  }
+
+  /** Registra sua decisão sobre uma sugestão e avisa quando o agente ganha ou perde autonomia. */
+  async _decisao(negocio, r) {
+    if (!negocio) return;
+    const antes = this._autonomo(negocio);
+    (this.store.data.stats[negocio] ||= []).push({ ts: this.clock(), r });
+    if (this.store.data.stats[negocio].length > 200) this.store.data.stats[negocio] = this.store.data.stats[negocio].slice(-100);
+    this.store.save();
+    const depois = this._autonomo(negocio);
+    if (antes === depois || this._modo(negocio) !== 'gradual') return;
+    const p = this._placar(negocio);
+    const nome = `${config.NEGOCIOS[negocio].emoji} ${config.NEGOCIOS[negocio].nome}`;
+    if (depois) {
+      return this.wa.notifyOwner(`🎓 ${nome}: você aprovou ${p.ok} das últimas ${p.total} sugestões sem alterar. `
+        + `A partir de agora respondo sozinho as conversas em que tenho certeza; você recebe um aviso e tem `
+        + `${config.VETO_MIN} min para vetar. Negociação, dúvidas e assuntos novos continuam passando por você.`);
+    }
+    return this.wa.notifyOwner(`📉 ${nome}: a taxa de aprovação caiu para ${Math.round(p.taxa * 100)}%. `
+      + 'Voltei a pedir sua aprovação antes de enviar.');
+  }
+
+  // ---------------------------------------------------------- estado da conversa (follow-up/limites)
+  _conv(chatId) {
+    this.store.data.conv[chatId] ||= { lastIn: 0, lastOut: 0, outs: [], followups: 0, lastFollowupAt: 0, encerrado: false };
+    return this.store.data.conv[chatId];
+  }
+
+  _registrarEntrada(chatId) {
+    const c = this._conv(chatId);
+    Object.assign(c, { lastIn: this.clock(), outs: [], followups: 0, lastFollowupAt: 0, encerrado: false });
+    this.store.save();
+  }
+
+  _registrarSaida(chatId) {
+    const c = this._conv(chatId);
+    const t = this.clock();
+    c.lastOut = t;
+    c.outs = [...c.outs.filter((x) => x >= c.lastIn), t];
+    this.store.save();
+  }
+
+  /** Mensagens enviadas hoje que ainda não tiveram resposta do lead. */
+  _semRespostaHoje(chatId) {
+    const c = this._conv(chatId);
+    const hoje = diaSP(this.clock());
+    return c.outs.filter((x) => x >= c.lastIn && diaSP(x) === hoje).length;
+  }
+
+  /** A conversa já foi atribuída a um negócio (o agente acompanha mesmo se o contato estiver salvo). */
+  isRouted(chatId) { return Boolean(this.store.data.route[chatId]); }
+
+  _tag(rota) {
+    const n = config.NEGOCIOS[rota.negocio];
+    return `${n.emoji} ${n.nome}${rota.frente === 'solar' ? ' Solar' : ''}`;
+  }
+
+  /** Uma pessoa = uma conversa, mesmo que o WhatsApp entregue mensagens com ids diferentes. */
+  _canon(chatId, key) {
+    if (!key) return chatId;
+    const m = this.store.data.chatOfKey;
+    if (!m[key]) { m[key] = chatId; this.store.save(); }
+    return m[key];
+  }
+
+  // =============================================================== lead
+  /** lead = { msgId, chatId, key, name, kind, text } */
+  async onLeadMessage(lead) {
+    if (/@(g\.us|newsletter|broadcast)$/.test(lead.chatId || '')) return; // grupo: nunca é lead
+    if (this.store.alreadySeen(lead.msgId)) return;
+    lead = { ...lead, chatId: this._canon(lead.chatId, lead.key) };
+    const dk = `${lead.key}|${lead.kind}|${lead.text}`;
+    const t0 = Date.now();
+    if (isText(lead.kind) && t0 - (this.recentes.get(dk) || 0) < 10e3) return; // mesma mensagem entregue duas vezes
+    this.recentes.set(dk, t0);
+    if (this.recentes.size > 500) this.recentes.clear();
+    if (this.store.data.ignored.includes(lead.chatId)) return;
+    const content = isText(lead.kind) ? lead.text : `[enviou ${KIND[lead.kind] || lead.kind}]`;
+    const buf = this.buffers.get(lead.chatId) || { lead, msgs: [], kinds: [] };
+    buf.lead = { ...buf.lead, ...lead };
+    buf.msgs.push(`📩 Lead (${now()}): ${content}`);
+    buf.kinds.push(lead.kind);
+    this.buffers.set(lead.chatId, buf);
+
+    if (config.AGRUPAR_S > 0) { // agrupa mensagens seguidas antes de responder
+      clearTimeout(buf.timer);
+      buf.timer = setTimeout(() => this._flush(lead.chatId).catch((e) => this._erro(e, lead)), config.AGRUPAR_S * 1000);
+      return;
+    }
+    await this._flush(lead.chatId);
+  }
+
+  /** Descobre de qual negócio é a conversa: memória local → cartão existente → triagem pelo Claude */
+  async _rota(lead, msgs, kinds) {
+    const saved = this.store.data.route[lead.chatId];
+    if (saved) return { negocio: saved.negocio, frente: saved.frente, card: await this.crms[saved.negocio].findLead(lead.key) };
+    for (const [negocio, crm] of Object.entries(this.crms)) {
+      const card = await crm.findLead(lead.key);
+      if (card) return { negocio, frente: negocio === 'mml' ? 'engenharia' : null, card };
+    }
+    if (!kinds.some(isText)) return { categoria: 'midia' };
+    const { categoria, motivo } = await this.brain.classify({ historico: msgs, leadNome: lead.name });
+    if (!ROTA_POR_CATEGORIA[categoria]) return { categoria, motivo };
+    return { ...ROTA_POR_CATEGORIA[categoria], card: null };
+  }
+
+  async _flush(chatId) {
+    const buf = this.buffers.get(chatId);
+    if (!buf) return;
+    this.buffers.delete(chatId);
+    const { lead, msgs, kinds } = buf;
+
+    const r = await this._rota(lead, msgs, kinds);
+    if (!r.negocio) return this._ignorar(lead, msgs, r);
+
+    const crm = this.crms[r.negocio];
+    let { card } = r;
+    let isNew = false;
+    if (!card) ({ card, isNew } = await crm.getOrCreateLead(lead.key, lead.name, r.frente));
+    const rota = { negocio: r.negocio, frente: r.frente };
+    this.store.data.route[chatId] = { ...rota, key: lead.key, name: lead.name };
+    this._registrarEntrada(chatId);
+
+    for (const m of msgs) await crm.comment(card.id, m);
+    if (this.store.data.paused.includes(chatId)) return; // você está atendendo: só registra
+    for (const d of this.store.openFor(chatId, 'draft')) this.store.close(d.code, 'superseded');
+
+    const lastText = msgs.join('\n');
+    if (!kinds.some(isText)) {
+      const code = this.store.add('draft', { ...this._ref(lead), ...rota, cardId: card.id },
+        { leadName: lead.name, leadMsg: lastText, resposta: '', cardName: card.name });
+      return this.wa.notifyOwner(`${this._tag(rota)} · *${card.name}* enviou ${KIND[kinds[0]] || 'mídia'}, `
+        + `que eu não consigo ler.\nOuça/veja no celular e responda aqui com ${C(`${code} sua resposta`)}`);
+    }
+
+    let draft = await this._draft(rota, await crm.comments(card.id), lead.name, isNew);
+    if (await this._simular(rota, card, lead.chatId, draft)) { // resultado entrou no histórico: refaz a resposta com ele
+      draft = await this._draft(rota, await crm.comments(card.id), lead.name, false);
+      draft.simular = null;
+    }
+    await this._present(card, lead, rota, draft, lastText);
+  }
+
+  /** Roda a calculadora da CAIXA quando o Claude pede; grava o resultado no cartão. Devolve true se gravou algo. */
+  async _simular(rota, card, chatId, draft) {
+    const sm = draft.simular;
+    if (!sm || rota.negocio !== 'imovel' || !config.SIMULACAO_CAIXA || !this.wa.simularCaixa) return false;
+    const crm = this.crms[rota.negocio];
+    let nasc = (sm.nascimento.match(/^(\d{2})\/(\d{2})\/(\d{4})$/) || [])[0];
+    if (!nasc && sm.idade >= 16 && sm.idade <= 90) { // só a idade: usa hoje menos a idade (aniversário já feito)
+      const p = spParts(this.clock());
+      nasc = `${p.day}/${p.month}/${Number(p.year) - sm.idade}`;
+    }
+    if (!nasc) return false;
+    const conv = this._conv(chatId);
+    const chave = `${sm.renda}|${nasc}`;
+    if (conv.sim === chave) return false; // já simulado com esses dados
+    conv.sim = chave; this.store.save();
+    const brl = (n) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    try {
+      const r = await this.wa.simularCaixa({ dataNascimento: nasc, rendaBruta: sm.renda, valorImovel: config.VALOR_IMOVEL });
+      const txt = `🏦 Simulação CAIXA (${now()}) | renda bruta ${brl(sm.renda)}, nascimento ${nasc}${sm.nascimento ? '' : ` (idade ${sm.idade})`}, `
+        + `imóvel ${brl(r.valorImovel || config.VALOR_IMOVEL)} → entrada mínima ${brl(r.entradaMinima)}; financiamento máximo `
+        + `${brl(r.financiamentoMaximo)}; primeira parcela ${brl(r.primeiraParcela)}; taxa ${r.taxa}; sistema ${r.sistema}; `
+        + `prazo máximo ${r.prazoMeses} meses; ITBI e outras despesas ~${brl(r.despesas)}. Estimativa da calculadora da CAIXA, sujeita a análise de crédito.`;
+      await crm.comment(card.id, txt);
+      await this._info(`${txt}\n(${card.name})`);
+      return true;
+    } catch (e) {
+      conv.sim = ''; this.store.save();
+      this.log.error('Falha na simulação da CAIXA', e);
+      await crm.comment(card.id, `🏦 Simulação CAIXA (${now()}): não foi possível simular agora (${String(e.message).slice(0, 120)}). O Mannuel fará manualmente.`);
+      await this.wa.notifyOwner(`⚠️ Não consegui simular na CAIXA para ${card.name} (renda ${brl(sm.renda)}, nascimento ${nasc}): ${String(e.message).slice(0, 150)}`);
+      draft.encaminhar = true; draft.motivo = draft.motivo || 'simulação da CAIXA falhou; fazer manualmente';
+      return false;
+    }
+  }
+
+  async _ignorar(lead, msgs, r) {
+    const code = this.store.add('ignored', this._ref(lead), { name: lead.name, msgs, motivo: r.motivo || '' });
+    this.store.data.ignored.push(lead.chatId);
+    this.store.save();
+    if (!config.AVISAR_IGNORADOS) return;
+    const oque = r.categoria === 'midia' ? 'mandou só mídia e eu não sei do que se trata'
+      : (r.motivo || '').startsWith('falha') ? 'não consegui fazer a triagem' : 'não parece ser lead';
+    return this.wa.notifyOwner(`🙈 Ignorei *${lead.name || lead.key}* (${oque}):\n_${msgs.join(' ').slice(0, 300)}_\n`
+      + `Se for lead: ${C(`assumir ${code} imovel`)}, ${C(`assumir ${code} mml`)} ou ${C(`assumir ${code} solar`)}`);
+  }
+
+  async _draft(rota, historico, leadNome, isNew) {
+    const crm = this.crms[rota.negocio];
+    return this.brain.draftReply({ negocio: rota.negocio, frente: rota.frente, ...(await this._fichas(crm, rota.negocio)),
+      historico: limpar(historico), leadNome, isNew });
+  }
+
+  _ref(lead) { return { chatId: lead.chatId, key: lead.key }; }
+
+  async _present(card, lead, rota, draft, lastText, opts = {}) {
+    const crm = this.crms[rota.negocio];
+    await this._updateCard(crm, card, draft);
+
+    const qCodes = [];
+    for (const q of draft.perguntas) {
+      const qc = this.store.add('question', { ...this._ref(lead), ...rota, cardId: card.id },
+        { pergunta: q, leadName: lead.name, cardName: card.name });
+      qCodes.push(qc);
+      await crm.addPendente(`#${qc} (${card.name}): ${q}`);
+    }
+
+    const code = this.store.add('draft', { ...this._ref(lead), ...rota, cardId: card.id },
+      { leadName: lead.name, leadMsg: lastText, resposta: draft.resposta, cardName: card.name,
+        followup: opts.followup || 0, fotos: Boolean(draft.enviarFotos), visita: draft.visita || '' });
+
+    // conversa aprovada no painel: o agente segue sozinho; "sempre aprovar": nunca; padrão: regra do negócio
+    if (draft.resposta && draft.resposta.replace(/[^\p{L}\p{N}]/gu, '').length < 6) draft.confianca = 'baixa'; // "ok", "sim": nunca sozinho
+    const convAuto = this.store.data.autoConv[lead.chatId];
+    const podeSozinho = draft.resposta && !draft.encaminhar && !qCodes.length
+      && !['proposta'].includes(draft.etapa) && !this.store.data.paused.includes(lead.chatId)
+      && (convAuto === true || (convAuto !== false && draft.confianca === 'alta' && this._autonomo(rota.negocio)));
+    if (podeSozinho) return this._agendarEnvio(code, card, rota, draft, lastText, opts);
+
+    const q = draft.qualidade;
+    const lines = [`${this._tag(rota)} · *${card.name}*`,
+      `etapa: ${draft.etapa}${q ? `  ·  qualidade: *${q.classe}* (${q.nota})` : ''}`
+        + (opts.followup ? `  ·  🔁 follow-up ${opts.followup}/${config.FOLLOWUP_MAX_DIAS}` : ''),
+      `💬 _${lastText.slice(0, 500)}_`, '',
+      `✍️ *Sugestão ${code}:*`, draft.resposta || '(sem texto)', ...(draft.enviarFotos ? ['📷 + fotos do apartamento'] : []), ''];
+    if (draft.encaminhar) lines.push(`⚠️ *Precisa de você:* ${draft.motivo || 'negociação/assunto sensível'}`);
+    draft.perguntas.forEach((q, i) => lines.push(`❓ *Dúvida ${qCodes[i]}:* ${q}`));
+    lines.push('', `${C(`ok ${code}`)} envia`, `${C(`${code} seu texto`)} envia a sua versão`, `${C(`não ${code}`)} descarta`);
+    if (qCodes.length) lines.push(`${C(`${qCodes[0]} resposta`)} responde a dúvida e eu refaço a sugestão`);
+    await this._info(lines.join('\n'), true);
+  }
+
+  /** Envio automático: avisa você e espera VETO_MIN minutos; se você não vetar, envia. */
+  async _agendarEnvio(code, card, rota, draft, lastText, opts = {}) {
+    const item = this.store.get(code);
+    item.payload.auto = true;
+    this.store.save();
+    if (config.VETO_MIN <= 0) return this._sendToLead(item, draft.resposta, false, true);
+    await this._info([`🤖 ${this._tag(rota)} · *${card.name}*`
+      + (opts.followup ? `  ·  🔁 follow-up ${opts.followup}/${config.FOLLOWUP_MAX_DIAS}` : ''),
+    `💬 _${lastText.slice(0, 300)}_`, '', `Vou responder em ${config.VETO_MIN} min:`, draft.resposta,
+    ...(draft.enviarFotos ? ['📷 + fotos do apartamento'] : []), '',
+    `${C(`não ${code}`)} cancela`, `${C(`${code} seu texto`)} envia a sua versão`, `${C(`ok ${code}`)} envia agora`].join('\n'));
+    clearTimeout(this.timers.get(code));
+    this.timers.set(code, setTimeout(() => {
+      this.timers.delete(code);
+      const ainda = this.store.get(code);
+      if (ainda) this._sendToLead(ainda, ainda.payload.resposta, false, true).catch((e) => this.log.error('Envio automático', e));
+    }, config.VETO_MIN * 60e3));
+  }
+
+  async _updateCard(crm, card, draft) {
+    const d = draft.dadosLead || {};
+    const q = draft.qualidade;
+    const label = (k) => k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+    const desc = [
+      q ? `**Qualidade: ${q.classe} (${q.nota}/100)** — ${q.motivo}` : '**Qualidade:** (sem avaliação)',
+      '', `**Resumo:** ${draft.resumo || ''}`, `**Próximo passo:** ${draft.proximoPasso || ''}`, '',
+      ...Object.entries(d).map(([k, v]) => `- ${label(k)}: ${v || ''}`),
+      '', `_Atualizado pelo agente em ${now()}_`,
+    ];
+    try {
+      await crm.updateDesc(card.id, desc.join('\n'));
+      const fixo = this.store.data.manual[card.id] || {};
+      if (!fixo.etapa) await crm.move(card.id, draft.etapa);
+      if (crm.setQuality && (fixo.qualidade || q)) await crm.setQuality(card.id, fixo.qualidade || q.classe);
+    } catch (e) { this.log.error('Falha ao atualizar cartão', e.message); }
+  }
+
+  // ============================================ você respondeu o lead direto no celular
+  async onManualReply({ chatId, key, text }) {
+    if (!text) return;
+    chatId = this._canon(chatId, key);
+    const rota = this.store.data.route[chatId];
+    if (!rota) return; // conversa que não é lead
+    const crm = this.crms[rota.negocio];
+    const card = await crm.findLead(key);
+    if (!card) return;
+    await crm.comment(card.id, `📤 Mannuel respondeu direto (${now()}): ${text}`);
+    this._registrarSaida(chatId);
+    const open = this.store.openFor(chatId, 'draft');
+    for (const d of open) this.store.close(d.code, 'manual');
+    if (open.some((d) => d.payload.resposta)) await this._decisao(rota.negocio, 'manual');
+    const last = open[open.length - 1];
+    if (last) {
+      await crm.addAprendizado(`💬 RESPOSTA MANUAL (${now()})\nLead disse: ${last.payload.leadMsg}\n`
+        + (last.payload.resposta ? `Sugestão do agente: ${last.payload.resposta}\n` : '') + `Mannuel enviou: ${text}`);
+    }
+    const ult = limpar(await crm.comments(card.id)).filter((l) => l.startsWith('📩 Lead')).slice(-3).join('\n');
+    await this._aprenderFatos(rota, (last && last.payload.leadMsg) || ult, text);
+  }
+
+  /** Guarda na ficha os fatos gerais novos que aparecem numa resposta sua a um lead. */
+  async _aprenderFatos(rota, leadMsg, resposta) {
+    if (!config.APRENDER_FATOS || !this.brain.extrairFatos || (resposta || '').length < 12) return;
+    try {
+      const crm = this.crms[rota.negocio];
+      const fatos = await this.brain.extrairFatos({ ficha: await crm.ficha(), leadMsg, resposta });
+      if (!fatos.length) return;
+      for (const f of fatos) await crm.addInfoFicha(`(${now()}) Aprendido de uma resposta do Mannuel: ${f}`);
+      await this._info(`📚 Aprendi com a sua resposta e guardei na ficha (${this._tag(rota)}):\n`
+        + `${fatos.map((f) => `• ${f}`).join('\n')}\nSe algo estiver errado, corrija no cartão da ficha no Trello.`);
+    } catch (e) { this.log.error('Falha ao aprender fatos', e.message); }
+  }
+
+  // =============================================================== comandos do dono
+  async onOwnerCommand(text) {
+    const raw = (text || '').trim();
+    if (!raw.startsWith('*')) return; // sem * no início não é comando (anotações suas no chat)
+    const t = raw.replace(/^\*+\s*/, '').replace(/\*+$/, '').trim(); // aceita *ok 15 e *ok 15* (negrito)
+    const low = t.toLowerCase();
+    let m;
+
+    if (['ajuda', 'help', '?', 'comandos'].includes(low)) return this.wa.notifyOwner(HELP);
+    if (['pendentes', 'pendente', 'lista'].includes(low)) return this.wa.notifyOwner(this._listPending());
+
+    if (low === 'status') return this.wa.notifyOwner(this._status());
+    if ((m = t.match(/^simular\s+([\d.,]+)\s+(\d{2}\/\d{2}\/\d{4}|\d{2})\s*$/i))) { // *simular 3000 01/01/1990  (ou idade)
+      if (!this.wa.simularCaixa) return this.wa.notifyOwner('Simulação indisponível.');
+      const renda = Number(m[1].replace(/\./g, '').replace(',', '.'));
+      let nasc = m[2];
+      if (nasc.length === 2) { const p = spParts(this.clock()); nasc = `${p.day}/${p.month}/${Number(p.year) - Number(nasc)}`; }
+      await this.wa.notifyOwner('🏦 Simulando na CAIXA…');
+      try {
+        const r = await this.wa.simularCaixa({ dataNascimento: nasc, rendaBruta: renda, valorImovel: config.VALOR_IMOVEL });
+        const brl = (n) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+        return this.wa.notifyOwner(`🏦 Renda ${brl(renda)}, nascimento ${nasc}, imóvel ${brl(config.VALOR_IMOVEL)}\n• Entrada mínima: ${brl(r.entradaMinima)}\n`
+          + `• Financiamento máximo: ${brl(r.financiamentoMaximo)}\n• Primeira parcela: ${brl(r.primeiraParcela)}\n• Taxa: ${r.taxa} (${r.sistema})\n• Prazo máximo: ${r.prazoMeses} meses\n• ITBI e despesas: ~${brl(r.despesas)}`);
+      } catch (e) { return this.wa.notifyOwner(`❌ A simulação falhou: ${e.message}`); }
+    }
+    if ((m = low.match(/^autonomia\s+(\S+)\s+(nao|não|gradual|conhecidas|sim)$/u))) {
+      const rota = rotaDoTexto(m[1]);
+      if (!rota) return this.wa.notifyOwner(`De qual negócio? ${C('autonomia imovel gradual')} ou ${C('autonomia mml gradual')}`);
+      this.store.data.autonomia[rota.negocio] = m[2].replace('não', 'nao');
+      this.store.save();
+      return this.wa.notifyOwner(`OK. ${this._status()}`);
+    }
+    if ((m = t.match(/^(info|aprender)\s*([^:]*):\s*([\s\S]+)$/i))) {
+      const rota = rotaDoTexto(m[2]);
+      if (!rota) {
+        return this.wa.notifyOwner(`Para qual negócio? Ex.: ${C(`${m[1].toLowerCase()} imovel: ...`)} ou ${C(`${m[1].toLowerCase()} mml: ...`)}`);
+      }
+      const crm = this.crms[rota.negocio];
+      if (m[1].toLowerCase() === 'info') {
+        await crm.addInfoFicha(`(${now()}) ${m[3].trim()}`);
+        return this.wa.notifyOwner(`📚 Guardado na ficha (${this._tag(rota)}).`);
+      }
+      await crm.addAprendizado(`📌 Orientação do Mannuel (${now()}): ${m[3].trim()}`);
+      return this.wa.notifyOwner(`🧠 Anotado (${this._tag(rota)}). Vou seguir isso nas próximas respostas.`);
+    }
+    if ((m = low.match(/^(ok|sim|enviar|envia|👍)\s*#?(\d+)?\s*$/u))) {
+      const item = m[2] ? this.store.get(Number(m[2])) : this.store.latestOpen('draft');
+      if (!item || item.kind !== 'draft') return this.wa.notifyOwner(`Não achei essa sugestão em aberto. Mande ${C('pendentes')}`);
+      if (!item.payload.resposta) return this.wa.notifyOwner(`A ${item.code} não tem texto. Use ${C(`${item.code} sua resposta`)}`);
+      return this._sendToLead(item, item.payload.resposta, false);
+    }
+    if ((m = low.match(/^fotos?\s*#?(\d+)\s*$/))) {
+      const item = this.store.data.pending.find((x) => x.code === Number(m[1]) && x.chatId && x.negocio);
+      if (!item) return this.wa.notifyOwner(`Não achei o aviso ${m[1]}. Mande ${C('pendentes')}`);
+      const n = await this._enviarFotos(item);
+      return n ? this.wa.notifyOwner(`📷 ${n} fotos enviadas para ${item.payload.cardName}.`) : undefined;
+    }
+    if ((m = low.match(/^for[çc]ar\s*#?(\d+)\s*$/u))) {
+      const item = this.store.get(Number(m[1]));
+      if (!item || item.kind !== 'draft' || !item.payload.resposta) return this.wa.notifyOwner('Não achei essa sugestão em aberto.');
+      return this._sendToLead(item, item.payload.resposta, false, false, true);
+    }
+    if ((m = low.match(/^(n[ãa]o|descartar|x)\s*#?(\d+)\s*$/u))) {
+      const item = this.store.get(Number(m[2]));
+      if (!item) return this.wa.notifyOwner('Não achei esse item em aberto.');
+      this.store.close(item.code, 'discarded');
+      clearTimeout(this.timers.get(item.code));
+      if (item.kind === 'draft' && item.payload.resposta) await this._decisao(item.negocio, item.payload.auto ? 'vetada' : 'descartada');
+      return this.wa.notifyOwner(`🗑️ ${item.code} descartado.`);
+    }
+    if ((m = low.match(/^(?:lead|assumir)\s*#?(\d{1,6})(?:\s+(.*))?$/))) return this._assumirCodigo(Number(m[1]), m[2]);
+    if ((m = t.match(/^assumir\s+(.+?)(?:\s+(im[oó]vel|mml|solar|engenharia))?\s*$/i))) {
+      return this._assumir(m[1].trim(), m[2]);
+    }
+    if ((m = t.match(/^(pausar|retomar)\s+(.+)$/i))) return this._pausar(m[2].trim(), m[1].toLowerCase() === 'pausar');
+    if ((m = t.match(/^#?(\d+)\s+([\s\S]+)$/))) {
+      const item = this.store.get(Number(m[1]));
+      if (!item) return this.wa.notifyOwner(`Não achei esse número em aberto. Mande ${C('pendentes')}`);
+      const corpo = m[2].trim().replace(/^(?:seu texto|sua resposta|texto|resposta)\s*[:\-]?\s+/i, '').trim();
+      const so = corpo.toLowerCase().replace(/[.!]+$/, '');
+      if (item.kind === 'draft') {
+        // "*15 ok" quer dizer aprovar a 15, e não enviar a palavra "ok" ao lead
+        if (['ok', 'sim', 'enviar', 'envia', 'pode', 'pode enviar', 'aprovado', '👍'].includes(so)) {
+          if (!item.payload.resposta) return this.wa.notifyOwner(`A ${item.code} não tem texto. Use ${C(`${item.code} sua resposta`)}`);
+          return this._sendToLead(item, item.payload.resposta, false);
+        }
+        if (['não', 'nao', 'descartar', 'cancela', 'cancelar'].includes(so)) return this.onOwnerCommand(`*não ${item.code}`);
+        return this._sendToLead(item, corpo, true);
+      }
+      if (item.kind === 'question') return this._answerQuestion(item, corpo);
+      if (item.kind === 'ignored') return this._assumirCodigo(item.code, m[2]);
+    }
+    return this.wa.notifyOwner(`Não entendi. ${HELP}`);
+  }
+
+  /** Procura a conversa pelo número ou pelo nome; devolve 1 conversa ou avisa o dono. */
+  async _acharConversa(query, comando) {
+    const found = await this.wa.findChats(query);
+    if (!found.length) {
+      await this.wa.notifyOwner(`Não achei conversa com "${query}". Use o número com DDD (ex.: ${C(`${comando} 51999998888 mml`)})`);
+      return null;
+    }
+    if (found.length > 1) {
+      await this.wa.notifyOwner(`Achei ${found.length} conversas com "${query}":\n`
+        + `${found.map((c) => `• ${c.name} – ${c.key}`).join('\n')}\nRepita o comando com o número.`);
+      return null;
+    }
+    return found[0];
+  }
+
+  async _assumir(query, qual) {
+    const rota = rotaDoTexto(qual);
+    if (!rota) return this.wa.notifyOwner(`De qual negócio? ${C(`assumir ${query} imovel`)}, ${C(`assumir ${query} mml`)} ou ${C(`assumir ${query} solar`)}`);
+    const c = await this._acharConversa(query, 'assumir');
+    if (!c) return;
+    return this._assumirConversa(c, rota);
+  }
+
+  /** *assumir 15 imovel: 15 é o número de um aviso (conversa ignorada, sugestão ou dúvida). */
+  async _assumirCodigo(code, qual) {
+    const item = this.store.data.pending.find((p) => p.code === code && p.chatId);
+    if (!item) return this.wa.notifyOwner(`Não achei o aviso ${code}. Mande ${C('pendentes')}`);
+    const rota = rotaDoTexto(qual);
+    if (!rota) return this.wa.notifyOwner(`É lead de quê? ${C(`assumir ${code} imovel`)}, ${C(`assumir ${code} mml`)} ou ${C(`assumir ${code} solar`)}`);
+    const atual = this.store.data.route[item.chatId];
+    const name = item.payload.name || item.payload.leadName || (atual && atual.name) || '';
+    if (atual && (atual.negocio !== rota.negocio || atual.frente !== rota.frente)) {
+      // estava em outro CRM: registra a mudança no cartão antigo
+      const old = await this.crms[atual.negocio].findLead(item.key).catch(() => null);
+      if (old) await this.crms[atual.negocio].comment(old.id, `↪️ Movido para o CRM ${this._tag(rota)} pelo Mannuel (${now()}).`);
+      for (const d of this.store.openFor(item.chatId)) if (d.kind !== 'ignored') this.store.close(d.code, 'superseded');
+    }
+    return this._assumirConversa({ chatId: item.chatId, key: item.key, name, msgs: item.payload.msgs }, rota);
+  }
+
+  async _assumirConversa(c, rota) {
+    if (/@(g\.us|newsletter|broadcast)$/.test(c.chatId || '')) return this.wa.notifyOwner('Essa conversa é um grupo; eu não atendo grupos.');
+
+    // tira da lista de ignoradas e da pausa, e fixa o negócio
+    this.store.data.ignored = this.store.data.ignored.filter((x) => x !== c.chatId);
+    this.store.data.paused = this.store.data.paused.filter((x) => x !== c.chatId);
+    for (const i of this.store.openFor(c.chatId, 'ignored')) this.store.close(i.code, 'restored');
+    this.store.data.route[c.chatId] = { ...rota, key: c.key, name: c.name };
+    this.store.save();
+
+    const crm = this.crms[rota.negocio];
+    const { card, isNew } = await crm.getOrCreateLead(c.key, c.name, rota.frente);
+    let hist = await Promise.resolve().then(() => this.wa.fetchHistory(c.chatId, 20)).catch(() => []);
+    if (!hist.length && c.msgs && c.msgs.length) { // sem acesso ao histórico: usa as mensagens guardadas no aviso
+      if (isNew) for (const m of c.msgs) await crm.comment(card.id, m);
+      hist = [{ fromMe: false, kind: 'chat', text: c.msgs.join('\n').replace(/📩 Lead \([^)]*\): /g, ''), ts: this.clock() }];
+    } else if (isNew) { // importa o histórico recente da conversa para o cartão
+      for (const h of hist) {
+        const quando = new Date(h.ts).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit',
+          month: '2-digit', hour: '2-digit', minute: '2-digit' });
+        const txt = isText(h.kind) ? h.text : `[${KIND[h.kind] || h.kind}]`;
+        if (txt) await crm.comment(card.id, `${h.fromMe ? '📤 Mannuel' : '📩 Lead'} (${quando}): ${txt}`);
+      }
+    }
+    const conv = this._conv(c.chatId);
+    const ins = hist.filter((h) => !h.fromMe).map((h) => h.ts);
+    conv.lastIn = ins.length ? Math.max(...ins) : 0;
+    conv.outs = hist.filter((h) => h.fromMe && h.ts > conv.lastIn).map((h) => h.ts);
+    conv.lastOut = conv.outs.length ? Math.max(...conv.outs) : 0;
+    Object.assign(conv, { followups: 0, lastFollowupAt: 0, encerrado: false });
+    this.store.save();
+    const last = hist[hist.length - 1];
+    if (last && !last.fromMe && isText(last.kind)) { // está esperando resposta: já sugere
+      await this._info(`✅ Assumi a conversa com *${c.name}* (${this._tag(rota)}). Preparando sugestão…`);
+      const draft = await this._draft(rota, await crm.comments(card.id), c.name, isNew);
+      return this._present(card, c, rota, draft, last.text);
+    }
+    return this._info(`✅ Assumi a conversa com *${c.name}* (${this._tag(rota)}). `
+      + 'Vou sugerir a resposta quando ele escrever de novo.');
+  }
+
+  async _pausar(query, pausar) {
+    const c = await this._acharConversa(query, pausar ? 'pausar' : 'retomar');
+    if (!c) return;
+    const p = this.store.data.paused.filter((x) => x !== c.chatId);
+    if (pausar) p.push(c.chatId);
+    this.store.data.paused = p;
+    if (pausar) for (const d of this.store.openFor(c.chatId, 'draft')) this.store.close(d.code, 'paused');
+    this.store.save();
+    if (pausar) {
+      return this.wa.notifyOwner(`⏸️ Pausado para *${c.name}*: continuo registrando no Trello, mas não sugiro respostas. `
+        + `Para voltar: ${C(`retomar ${c.key}`)}`);
+    }
+    return this.wa.notifyOwner(`▶️ Retomado para *${c.name}*.${this.isRouted(c.chatId) ? ''
+      : ` Essa conversa ainda não é lead; use ${C(`assumir ${c.key} mml`)} (ou imovel/solar).`}`);
+  }
+
+  async _sendToLead(item, text, edited, automatico = false, forcar = false) {
+    const p = item.payload;
+    const crm = this.crms[item.negocio];
+    // o envio leva alguns segundos (pausa "humana"): um segundo clique ou "aprovar todas" não pode enviar de novo
+    this.enviando ||= new Set();
+    if (this.enviando.has(item.code) || !this.store.get(item.code)) return undefined;
+    const hoje = this._semRespostaHoje(item.chatId);
+    if (!forcar && hoje >= config.MAX_SEM_RESPOSTA_DIA) {
+      return this._info(`⏳ ${p.cardName} já tem ${hoje} mensagens sem resposta hoje `
+        + `(limite: ${config.MAX_SEM_RESPOSTA_DIA}). Para enviar mesmo assim: ${C(`forçar ${item.code}`)}`);
+    }
+    this.enviando.add(item.code);
+    try {
+      await this.wa.sendToLead(item.chatId, text);
+    } catch (e) {
+      this.enviando.delete(item.code);
+      this.log.error('Falha no envio', e);
+      return this.wa.notifyOwner(`❌ Não consegui enviar para ${p.cardName}: ${e.message}`);
+    }
+    this.store.close(item.code, 'sent');
+    this.enviando.delete(item.code);
+    clearTimeout(this.timers.get(item.code));
+    this._registrarSaida(item.chatId);
+    if (!automatico && p.resposta) {
+      const igual = !edited || semelhanca(p.resposta, text) >= 0.9;
+      await this._decisao(item.negocio, igual ? 'aprovada' : 'editada');
+    }
+    if (edited) await this._aprenderFatos({ negocio: item.negocio, frente: item.frente }, p.leadMsg, text);
+    const conv = this._conv(item.chatId);
+    if (p.visita && !edited && conv.visita !== p.visita) {
+      conv.visita = p.visita;
+      this.store.save();
+      await crm.comment(item.cardId, `📅 Visita combinada: ${p.visita} (${now()})`);
+      await this.wa.notifyOwner(`📅 *Visita combinada* com ${p.cardName}: *${p.visita}*. Se não puder, avise o lead direto pelo WhatsApp.`);
+    }
+    let nFotos = 0;
+    if (p.fotos && !edited) nFotos = await this._enviarFotos(item);
+    else if (p.fotos) await this.wa.notifyOwner(`A sugestão incluía fotos; como você trocou o texto, não enviei. Para enviar: ${C(`fotos ${item.code}`)}`);
+    if (nFotos) return this._info(`${automatico ? `🤖 Respondi ${p.cardName}: ${text}` : `📤 Enviado para ${p.cardName}`} + 📷 ${nFotos} fotos.`);
+    const tag = automatico ? '🤖 Enviado automaticamente' : edited ? '✏️ Enviado (versão do Mannuel)' : '✅ Enviado (sugestão aprovada)';
+    await crm.comment(item.cardId, `${tag} (${now()}): ${text}`);
+    if (edited && p.resposta) {
+      await crm.addAprendizado(`✏️ CORREÇÃO (${now()})\nLead disse: ${p.leadMsg}\nSugestão do agente: ${p.resposta}\nMannuel enviou: ${text}`);
+    } else if (edited) {
+      await crm.addAprendizado(`💬 RESPOSTA DO MANNUEL (${now()})\nLead disse: ${p.leadMsg}\nMannuel enviou: ${text}`);
+    } else if (!automatico) {
+      await crm.addAprendizado(`✅ APROVADA (${now()})\nLead disse: ${p.leadMsg}\nResposta: ${text}`);
+    }
+    return this._info(automatico ? `🤖 Respondi ${p.cardName}: ${text}` : `📤 Enviado para ${p.cardName}.`);
+  }
+
+  /** Envia ao lead as fotos anexadas à Ficha no Trello. Devolve quantas foram. */
+  async _enviarFotos(item) {
+    const crm = this.crms[item.negocio];
+    try {
+      const arquivos = await crm.baixarFotos(require('path').join(config.DATA_DIR, 'fotos', item.negocio));
+      if (!arquivos.length) { await this.wa.notifyOwner('📷 Não há imagens anexadas ao cartão da Ficha no Trello.'); return 0; }
+      await this.wa.sendPhotos(item.chatId, arquivos);
+      await crm.comment(item.cardId, `📷 Enviadas ${arquivos.length} fotos (${now()})`);
+      return arquivos.length;
+    } catch (e) {
+      this.log.error('Falha ao enviar fotos', e);
+      await this.wa.notifyOwner(`❌ Não consegui enviar as fotos para ${item.payload.cardName}: ${e.message}`);
+      return 0;
+    }
+  }
+
+  async _answerQuestion(item, answer) {
+    const p = item.payload;
+    const rota = { negocio: item.negocio, frente: item.frente };
+    const crm = this.crms[item.negocio];
+    this.store.close(item.code, 'answered');
+    await crm.addInfoFicha(`(${now()}) ${p.pergunta} → ${answer}`);
+    await crm.addPendente(`#${item.code} respondida: ${answer}`);
+    const still = this.store.openFor(item.chatId, 'question');
+    if (still.length) {
+      return this.wa.notifyOwner(`📚 Guardado. Ainda falta: ${still.map((i) => `${i.code} ${i.payload.pergunta}`).join('; ')}`);
+    }
+    for (const d of this.store.openFor(item.chatId, 'draft')) this.store.close(d.code, 'superseded');
+    await this._info('📚 Guardado na ficha. Refazendo a sugestão…');
+    const card = { ...(await crm.card(item.cardId)), id: item.cardId };
+    const draft = await this._draft(rota, await crm.comments(card.id), p.leadName, false);
+    return this._present(card, { chatId: item.chatId, key: item.key, name: p.leadName }, rota, draft,
+      '(sugestão refeita após sua resposta)');
+  }
+
+  _status() {
+    const linhas = ['*Aprendizado e autonomia*'];
+    for (const [k, n] of Object.entries(config.NEGOCIOS)) {
+      const p = this._placar(k);
+      const modo = this._modo(k);
+      const estado = this._autonomo(k) ? '🤖 respondendo sozinho (com veto)' : '🧑 pedindo sua aprovação';
+      const meta = modo === 'gradual' && !this._autonomo(k)
+        ? ` · falta: ${Math.max(0, config.AUTONOMIA_MIN_DECISOES - p.total)} avaliações e/ou taxa ≥ ${Math.round(config.AUTONOMIA_TAXA * 100)}%` : '';
+      linhas.push(`${n.emoji} ${n.nome}: ${estado}`, `   modo ${modo} · aprovadas sem alterar: ${p.ok}/${p.total} (${Math.round(p.taxa * 100)}%)${meta}`);
+    }
+    return linhas.join('\n');
+  }
+
+  _listPending() {
+    const items = this.store.openItems();
+    if (!items.length) return 'Nada pendente. 👌';
+    return ['*Pendentes:*', ...items.map((i) => {
+      const tag = i.negocio ? `${this._tag(i)} · ` : '';
+      if (i.kind === 'draft') return `✍️ ${i.code} · ${tag}${i.payload.cardName}: ${(i.payload.resposta || '(mídia)').slice(0, 120)}`;
+      if (i.kind === 'question') return `❓ ${i.code} · ${tag}${i.payload.cardName}: ${i.payload.pergunta}`;
+      return `🙈 ${i.code} · ${i.payload.name || i.key}: ignorada`;
+    })].join('\n');
+  }
+
+  // =============================================================== follow-up
+  _horarioPermitido(ts) {
+    const p = spParts(ts);
+    const h = Number(p.hour) % 24;
+    return config.DIAS_FOLLOWUP.includes(WD[p.weekday]) && h >= config.HORARIO_INICIO && h < config.HORARIO_FIM;
+  }
+
+  /**
+   * Lê o histórico dos cartões de lead no Trello e reconstrói, para conversas que o agente ainda não acompanha,
+   * quando o lead falou por último e quando foi a última resposta. No máximo uma vez por hora.
+   */
+  async _sincronizarHistorico() {
+    const t = this.clock();
+    if (this.ultSync && t - this.ultSync < 3600e3) return;
+    this.ultSync = t;
+    for (const [negocio, crm] of Object.entries(this.crms)) {
+      if (!crm.leadCards) continue;
+      // cartão arquivado ou apagado no Trello: a conversa deixa de ser lead
+      if (crm.quadro) {
+        const abertos = (await crm.quadro(true)).map((c) => c.nome);
+        for (const [chatId, r] of Object.entries(this.store.data.route)) {
+          if (r.negocio === negocio && r.key && !abertos.some((n) => n.includes(r.key))) this._naoELead(chatId);
+        }
+      }
+      for (const card of await crm.leadCards()) {
+        try {
+          const key = ((card.name.split('–').pop() || '').match(/\d{8,}/) || [])[0];
+          if (!key) continue;
+          let chatId = this.store.data.chatOfKey[key];
+          if (chatId && this.store.data.conv[chatId] && (this.store.data.route[chatId] || {}).key) continue; // já acompanhada
+          if (!chatId) {
+            const achados = this.wa.findChats ? await this.wa.findChats(key).catch(() => []) : [];
+            if (achados.length !== 1) continue;
+            chatId = this._canon(achados[0].chatId, key);
+          }
+          if (this.store.data.ignored.includes(chatId)) continue;
+          const hist = (await crm.historico(card.id)).filter((h) => !RUIDO.test(h.text));
+          const ult = (re) => Math.max(0, ...hist.filter((h) => re.test(h.text)).map((h) => h.ts));
+          const lastIn = ult(/^📩 Lead/);
+          const lastOut = ult(/^(?:📤|✅ Enviado|✏️ Enviado|🤖 Enviado)/);
+          if (!lastIn && !lastOut) continue;
+          // só mídia/avisos, sem nenhum texto do lead: não dá para saber se é lead (propaganda costuma ser assim)
+          if (!hist.some((h) => /^📩 Lead \([^)]*\): (?!\[)/.test(h.text))) continue;
+          const nome = card.name.split('–')[0].trim().replace(/^Lead sem nome$/, '');
+          this.store.data.route[chatId] = { negocio, frente: negocio === 'mml' ? 'engenharia' : null,
+            ...(this.store.data.route[chatId] || {}), key, name: nome };
+          const conv = this._conv(chatId);
+          Object.assign(conv, { lastIn, lastOut, outs: hist.filter((h) => h.ts > lastIn && /^(?:📤|✅|✏️|🤖)/.test(h.text)).map((h) => h.ts),
+            encerrado: ult(/^❄️ Follow-up encerrado/) > lastIn });
+          this.store.save();
+        } catch (e) { this.log.error('Erro lendo histórico do cartão', card.name, e.message); }
+      }
+    }
+  }
+
+  /** Chamado periodicamente: retoma conversas paradas há pelo menos FOLLOWUP_INTERVALO_H (1 dia). */
+  async tick() {
+    const t = this.clock();
+    if (!this._horarioPermitido(t)) return;
+    await this._sincronizarHistorico().catch((e) => this.log.error('Erro ao sincronizar histórico', e));
+    const intervalo = config.FOLLOWUP_INTERVALO_H * 3600e3;
+    let feitos = 0;
+    for (const [chatId, rota] of Object.entries(this.store.data.route)) {
+      if (feitos >= config.FOLLOWUP_POR_RODADA) break; // as demais ficam para a próxima rodada (10 min)
+      try {
+        const c = this.store.data.conv[chatId];
+        if (!c || c.encerrado || !rota.key) continue;
+        if (this.store.data.paused.includes(chatId) || this.store.data.ignored.includes(chatId)) continue;
+
+        // sugestões paradas há quase um dia expiram; uma sugestão recente ainda aberta bloqueia a retomada
+        for (const d of this.store.openFor(chatId, 'draft')) if (t - d.ts >= intervalo * 0.8) this.store.close(d.code, 'expired');
+        if (this.store.openFor(chatId, 'draft').length) continue;
+
+        // parada = tempo desde a última mensagem de qualquer lado (ou da última retomada)
+        if (t - Math.max(c.lastIn || 0, c.lastOut || 0, c.lastFollowupAt || 0) < intervalo) continue;
+        if (c.followups >= config.FOLLOWUP_MAX_DIAS) { await this._encerrar(chatId, rota, c); continue; }
+        if (this._semRespostaHoje(chatId) >= config.MAX_SEM_RESPOSTA_DIA) continue;
+
+        c.followups += 1;
+        c.lastFollowupAt = t;
+        this.store.save();
+        feitos += 1;
+        await this._followup(chatId, rota, c);
+      } catch (e) { this.log.error('Erro no follow-up', e); }
+    }
+  }
+
+  async _followup(chatId, rota, c) {
+    const crm = this.crms[rota.negocio];
+    const card = await crm.findLead(rota.key);
+    if (!card) return;
+    const hLead = limpar(await crm.comments(card.id)).filter((l) => /^📩 Lead \([^)]*\): (?!\[)/.test(l));
+    if (!hLead.length) { c.encerrado = true; this.store.save(); return undefined; } // nunca escreveu texto: não insiste
+    const horas = (this.clock() - Math.max(c.lastIn || 0, c.lastOut || 0)) / 3600e3;
+    const draft = await this.brain.draftReply({
+      negocio: rota.negocio, frente: rota.frente, ...(await this._fichas(crm, rota.negocio)),
+      historico: limpar(await crm.comments(card.id)), leadNome: rota.name, isNew: false,
+      followup: { tentativa: c.followups, max: config.FOLLOWUP_MAX_DIAS, horasSemResposta: horas,
+        leadFalouPorUltimo: (c.lastIn || 0) > (c.lastOut || 0) },
+    });
+    if (!draft.resposta) return this._encerrar(chatId, rota, c, 'o agente avaliou que não vale insistir');
+    const lead = { chatId, key: rota.key, name: rota.name };
+    return this._present(card, lead, rota, draft,
+      `(conversa parada há ${Math.round(horas)} h)`, { followup: c.followups });
+  }
+
+  async _fichas(crm, negocioKey) {
+    const [ficha, aprendizados, manual, exemplos] = await Promise.all([crm.ficha(), crm.aprendizados(),
+      crm.manuais ? crm.manuais(negocioKey).catch((e) => { this.log.error('Falha ao ler manuais', e.message); return ''; }) : '',
+      crm.exemplos ? crm.exemplos().catch((e) => { this.log.error('Falha ao ler exemplos', e.message); return ''; }) : '']);
+    const fotos = crm.fotos ? (await crm.fotos().catch((e) => { this.log.error('Falha ao listar fotos', e.message); return []; })).length : 0;
+    return { ficha, aprendizados, manual, exemplos, fotos };
+  }
+
+  async _encerrar(chatId, rota, c, motivo) {
+    c.encerrado = true;
+    this.store.save();
+    for (const d of this.store.openFor(chatId, 'draft')) this.store.close(d.code, 'expired');
+    const crm = this.crms[rota.negocio];
+    const card = await crm.findLead(rota.key);
+    const por = motivo || `sem resposta após ${config.FOLLOWUP_MAX_DIAS} dias de tentativa`;
+    let movido = false;
+    if (card) {
+      await crm.comment(card.id, `❄️ Follow-up encerrado (${now()}): ${por}.`);
+      const L = config.NEGOCIOS[rota.negocio].lists;
+      const etapa = (Object.entries(L).find(([, id]) => id === card.idList) || [card.idList])[0];
+      // só move se ainda estava no começo do funil (não mexe em visita/proposta)
+      if (['novo', 'conversa', 'qualificado'].includes(etapa)) { await crm.move(card.id, 'perdido'); movido = true; }
+    }
+    return this._info(`❄️ Encerrei o follow-up de *${rota.name || rota.key}* (${this._tag(rota)}): ${por}.`
+      + (movido ? ' Cartão movido para Perdido.' : '') + ' Se ele voltar a escrever, eu retomo.');
+  }
+
+  async _erro(e, lead) {
+    this.log.error('Erro processando lead', e);
+    try { await this.wa.notifyOwner(`⚠️ Erro ao processar mensagem de ${lead.name || lead.key}: ${e.message}`); } catch { /* */ }
+  }
+}
+
+module.exports = { Agent, HELP };
