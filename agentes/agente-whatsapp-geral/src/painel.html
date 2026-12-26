@@ -36,6 +36,24 @@
   main { padding:22px; max-width:1300px; margin:0 auto; }
   #vAprov { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(320px,1fr); gap:22px; }
   @media (max-width: 900px) { #vAprov { grid-template-columns:1fr; } }
+  @media (max-width: 700px) { /* celular: cabeçalho compacto; 16px nos campos evita o zoom automático do iPhone */
+    header { position:static; padding:10px 14px; gap:8px; }
+    header h1, header .sp { display:none; }
+    .tabs { width:100%; } .tabs button { flex:1; padding:10px 4px; }
+    #negocios { width:100%; } #negocios .neg { width:100%; justify-content:space-between; } #negocios select { min-width:0; flex:0 1 62%; }
+    header > button { flex:1; min-height:42px; }
+    main { padding:14px; }
+    textarea, input[type=text], select, .conv select { font-size:16px; }
+    .acts button { min-height:42px; }
+    button.tg { padding:5px 11px; }
+    button.mais { min-width:42px; min-height:36px; }
+    .cols { grid-auto-columns:82vw; }
+    .ign { grid-template-columns:1fr; }
+  }
+  #pausado { background:var(--warnbg); color:var(--warn); text-align:center; padding:9px 14px; font-weight:600; }
+  .pd { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; align-items:center; padding:11px 0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+  .pd:last-child { border-bottom:0; }
+  .pd small { color:var(--mut); display:block; }
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 10px; font-weight:650; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
   .top { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; margin-bottom:8px; }
@@ -93,20 +111,24 @@
   dialog h2 { font-size:16px; text-transform:none; letter-spacing:0; color:var(--ink); margin-bottom:4px; }
   dialog label { display:block; font-size:13px; color:var(--mut); margin:12px 0 4px; }
   dialog select, dialog input[type=text] { width:100%; }
+  dialog input[type=datetime-local] { width:100%; font-size:16px; background:var(--card); border:1px solid var(--line); border-radius:7px; padding:8px; }
   dialog .acts { justify-content:flex-end; margin-top:18px; }
   .opcs button { display:block; width:100%; text-align:left; margin-top:6px; }
 </style>
 </head>
 <body>
-<div id="off">Sem conexão com o agente. Confira se a janela do INICIAR.bat está aberta.</div>
+<div id="off">Sem conexão com o agente. Confira se o computador dele está ligado e se a janela do INICIAR.bat está aberta.</div>
+<div id="pausado" hidden>⏸️ Respostas automáticas pausadas. O agente continua monitorando e preparando sugestões.</div>
 <header>
   <h1>Painel do agente</h1>
   <div class="tabs" role="tablist">
     <button role="tab" id="tAprov" aria-selected="true">Aprovações <span id="nPend"></span></button>
     <button role="tab" id="tFunil" aria-selected="false">Funil</button>
+    <button role="tab" id="tPend" aria-selected="false">Pendências</button>
   </div>
   <span class="sp"></span>
   <span id="negocios" style="display:flex;gap:14px;flex-wrap:wrap"></span>
+  <button id="bPausa" hidden></button>
   <button id="bAssumir">+ Assumir um lead</button>
   <button id="todas" class="pri" hidden>Aprovar todas</button>
 </header>
@@ -136,6 +158,9 @@
       <div id="ign"></div>
     </div>
   </div>
+  <div id="vPend" hidden>
+    <div class="card"><h2>Pendências do WhatsApp</h2><div class="erro" id="pErro"></div><div id="pds"></div></div>
+  </div>
 </main>
 
 <dialog id="dAssumir">
@@ -148,6 +173,15 @@
   <div class="erro" id="aErro" style="margin-top:10px"></div>
   <div class="opcs" id="aOpc"></div>
   <div class="acts"><button id="aCancel">Cancelar</button><button class="pri" id="aOk">Assumir</button></div>
+</dialog>
+
+<dialog id="dAdiar">
+  <h2>Adiar retorno até</h2>
+  <div class="tag" id="dNome"></div>
+  <label for="dQuando">Data e horário</label><input type="datetime-local" id="dQuando">
+  <p class="tag">Até lá o agente não procura este lead, e a sugestão aberta é descartada. Na hora marcada, ele avisa você e prepara um retorno novo. Se o lead escrever antes, a conversa volta ao normal.</p>
+  <div class="erro" id="dErro"></div>
+  <div class="acts"><button class="txt" id="dTirar">Tirar adiamento</button><button id="dCancel">Cancelar</button><button class="pri" id="dOk">Adiar</button></div>
 </dialog>
 
 <dialog id="dRec">
@@ -234,6 +268,30 @@ $('rOk').onclick = async () => {
 };
 const botaoMais = (ref) => { const b = el('button', 'mais', '⋯'); b.title = 'Reclassificar lead'; b.setAttribute('aria-label', 'Reclassificar lead'); b.onclick = () => abrirRec(ref); return b; };
 
+/* ---------- adiar retorno ---------- */
+let adiando = null;
+const paraCampo = (ts) => { const d = new Date(ts); return new Date(ts - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+const dataHora = (ts) => new Date(ts).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+function botaoAdiar(c, nome) { // c: { chatId, adiadoAte? }
+  const b = el('button', 'mini', c.adiadoAte ? '⏰ Mudar adiamento' : '⏰ Adiar retorno até…');
+  b.onclick = () => {
+    const amanha = new Date(); amanha.setDate(amanha.getDate() + 1); amanha.setHours(9, 0, 0, 0);
+    adiando = c.chatId; $('dNome').textContent = nome; $('dErro').textContent = ''; $('dTirar').hidden = !c.adiadoAte;
+    $('dQuando').min = paraCampo(Date.now()); $('dQuando').value = paraCampo(c.adiadoAte || +amanha); $('dAdiar').showModal();
+  };
+  return b;
+}
+async function adiar(ate) {
+  $('dOk').disabled = $('dTirar').disabled = true;
+  const r = await api('adiar', { chatId: adiando, ate }).catch(() => ({ ok: false, erro: 'Sem conexão. Nada foi alterado.' }));
+  $('dOk').disabled = $('dTirar').disabled = false;
+  if (!r.ok) { $('dErro').textContent = r.erro || 'Não deu certo.'; return; }
+  $('dAdiar').close(); recarregar();
+}
+$('dCancel').onclick = () => $('dAdiar').close();
+$('dTirar').onclick = () => adiar(0);
+$('dOk').onclick = () => { const t = new Date($('dQuando').value).getTime(); if (!t) { $('dErro').textContent = 'Informe a data e o horário.'; return; } adiar(t); };
+
 /* ---------- assumir ---------- */
 $('bAssumir').onclick = () => { $('aQ').value = ''; $('aErro').textContent = ''; $('aOpc').replaceChildren(); $('dAssumir').showModal(); $('aQ').focus(); };
 $('aCancel').onclick = () => $('dAssumir').close();
@@ -279,7 +337,7 @@ function cartao(p, max) {
   ok.onclick = () => enviar(false);
   const nao = el('button', 'txt', 'Descartar');
   nao.onclick = async () => { await api('descartar', { code: p.code }); delete rascunhos[p.code]; recarregar(); };
-  acts.append(ok, nao, erro);
+  acts.append(ok, nao); if (p.k) acts.append(botaoAdiar(p, p.nomeWa || p.nome)); acts.append(erro);
   c.append(acts);
   return c;
 }
@@ -303,6 +361,37 @@ $('confTodas').onclick = async () => {
   if (!confirm(`Confirmar as ${n} conversas com a classificação provável? Elas saem desta lista e ficam no Funil.`)) return;
   $('confTodas').disabled = true; await api('confirmar-todas'); $('confTodas').disabled = false; recarregar();
 };
+$('bPausa').onclick = async () => {
+  const ligar = $('bPausa').dataset.pausado !== '1';
+  if (!ligar && !confirm('Retomar as respostas automáticas?')) return;
+  $('bPausa').disabled = true;
+  try { await api('pausa-geral', { ligar }); } catch { alert('Sem conexão: a pausa NÃO foi alterada.'); }
+  $('bPausa').disabled = false; recarregar();
+};
+function desenharPausa(p) {
+  $('pausado').hidden = !p; $('bPausa').hidden = false; $('bPausa').dataset.pausado = p ? '1' : '0';
+  $('bPausa').textContent = p ? '▶️ Retomar respostas' : '⏸️ Pausar respostas';
+}
+async function carregarPendencias() {
+  if (aba !== 'pend') return;
+  try {
+    const r = await (await fetch('/api/pendencias')).json();
+    $('pds').replaceChildren(...(r.itens.length ? r.itens.map((p) => {
+      const d = el('div', 'pd'); const a = el('div');
+      a.append(el('span', 'nome', p.titulo));
+      if (p.atrasado) a.append(' ', el('span', 'pill qD', 'atrasado'));
+      a.append(el('small', '', [p.nome, p.autor, quando(p.desde)].filter(Boolean).join(' · ')));
+      const b = el('button', '', 'Resolvida');
+      b.onclick = async () => {
+        b.disabled = true; $('pErro').textContent = '';
+        const x = await api('resolver-pendencia', { id: p.id }).catch(() => ({ ok: false, erro: 'Sem conexão.' }));
+        if (!x.ok) { b.disabled = false; $('pErro').textContent = x.erro || 'Não deu certo.'; return; }
+        carregarPendencias();
+      };
+      d.append(a, b); return d;
+    }) : [el('div', 'vazio', r.ligado ? 'Nenhuma pendência aberta.' : 'O observador está desligado (OBSERVADOR=nao no config.env).')]));
+  } catch { /* o aviso de conexão já aparece em atualizar() */ }
+}
 function desenhar(e) {
   const pend = e.pend.slice().sort((a, b) => b.ts - a.ts);
   $('pend').replaceChildren(...(pend.length ? pend.map((p) => cartao(p, e.maxFollowup)) : [el('div', 'vazio', 'Nada aguardando. O agente está cuidando das conversas.')]));
@@ -339,10 +428,10 @@ function desenhar(e) {
     const st = [c.leadPorUltimo ? 'lead falou por último' : 'aguardando o lead', quando(c.ultima)];
     if (c.visita) st.push('visita: ' + c.visita);
     if (c.encerrado) st.push('retomadas encerradas'); else if (c.followups) st.push(`retomada ${c.followups}/${e.maxFollowup}`);
-    const rodape = el('div', 'rodape'); rodape.append(el('small', '', st.join(' · ')), seletorModo(c));
+    const rodape = el('div', 'rodape'); rodape.append(el('small', '', st.join(' · ')), seletorModo(c), botaoAdiar(c, nome));
     d.append(avatar(c.foto, nome), quem, botaoMais({ telefone: c.telefone }), tags, rodape);
     return d;
-  }) : [el('div', 'vazio', 'Nenhuma conversa para classificar.' + (e.classificadas ? ` As ${e.classificadas} já classificadas estão no Funil.` : ''))]));
+  }) : [el('div', 'vazio', 'Nenhuma conversa para classificar.' + (e.classificadas ? ` As ${e.classificadas} já classificadas estão no Funil.` : '') + (e.adiadas ? ` Com retorno adiado: ${e.adiadas}.` : ''))]));
   $('log').replaceChildren(...(e.atividade.length ? e.atividade.map((a) => { const d = el('div', 'log'); d.append(el('b', '', hora(a.ts)), document.createTextNode(a.text.replace(/```/g, ''))); return d; })
     : [el('div', 'vazio', 'Sem atividade desde que o agente foi ligado.')]));
 }
@@ -370,6 +459,8 @@ function desenharFunil() {
       if (c.visita) pills.append(el('span', 'pill auto', '📅 ' + c.visita));
       if (c.etapaFixa) pills.append(el('span', 'pill', 'etapa 🔒'));
       f.append(top, el('small', '', `${fone(c.telefone)} · ${quando(c.ultima)}`), pills);
+      if (c.adiadoAte) pills.append(el('span', 'pill', '⏰ retorno ' + dataHora(c.adiadoAte)));
+      if (c.chatId) { const x = botaoAdiar(c, nome); x.style.marginTop = '8px'; f.append(x); }
       col.append(f);
     });
     if (!cards.length) col.append(el('div', 'vazio', '—'));
@@ -398,15 +489,15 @@ async function carregarFunil(forcar) {
 /* ---------- abas e ciclo ---------- */
 function trocar(a) {
   aba = a;
-  $('tAprov').setAttribute('aria-selected', a === 'aprov'); $('tFunil').setAttribute('aria-selected', a === 'funil');
-  $('vAprov').hidden = a !== 'aprov'; $('vFunil').hidden = a !== 'funil';
-  ultimo = ''; atualizar(); if (a === 'funil') carregarFunil(true);
+  $('tAprov').setAttribute('aria-selected', a === 'aprov'); $('tFunil').setAttribute('aria-selected', a === 'funil'); $('tPend').setAttribute('aria-selected', a === 'pend');
+  $('vAprov').hidden = a !== 'aprov'; $('vFunil').hidden = a !== 'funil'; $('vPend').hidden = a !== 'pend';
+  ultimo = ''; atualizar(); if (a === 'funil') carregarFunil(true); carregarPendencias();
 }
-$('tAprov').onclick = () => trocar('aprov'); $('tFunil').onclick = () => trocar('funil');
+$('tAprov').onclick = () => trocar('aprov'); $('tFunil').onclick = () => trocar('funil'); $('tPend').onclick = () => trocar('pend');
 async function atualizar() {
   try {
     const e = await (await fetch('/api/estado')).json();
-    $('off').style.display = 'none';
+    $('off').style.display = 'none'; desenharPausa(e.pausaGeral);
     const chave = JSON.stringify([e.pend, e.conversas.map((c) => ({ ...c, ultima: 0 })), e.classificadas, e.negocios, e.atividade.length && e.atividade[0].ts]);
     const editando = (document.activeElement && ['TEXTAREA', 'SELECT', 'INPUT'].includes(document.activeElement.tagName)) || document.querySelector('dialog[open]');
     if (chave !== ultimo && !editando) { ultimo = chave; desenhar(e); }
@@ -415,7 +506,7 @@ async function atualizar() {
 $('todas').onclick = async () => { $('todas').disabled = true; await api('aprovar-todas'); $('todas').disabled = false; recarregar(); };
 atualizar(); carregarFunil(true);
 if (location.hash === '#funil') trocar('funil');
-setInterval(atualizar, 4000); setInterval(() => carregarFunil(), 15000);
+setInterval(atualizar, 4000); setInterval(() => carregarFunil(), 15000); setInterval(carregarPendencias, 15000);
 </script>
 </body>
 </html>

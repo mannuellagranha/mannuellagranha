@@ -1,5 +1,7 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.3.0 (26/12/2026):** painel no celular pelo Tailscale, pausa geral, adiar retorno e aba Pendências.
+>
 > **Versão 1.2.0 (26/12/2026):** o painel ganhou a lista *Conversas para classificar*, com a foto e o nome do
 > WhatsApp de cada contato e os palpites do agente em tags (veja "Painel de aprovação").
 >
@@ -63,7 +65,7 @@ coloque um atalho do INICIAR.bat na pasta que abre com `Win+R` → `shell:startu
 período não são respondidas pelo agente.
 
 ## Painel de aprovação (no computador)
-Ao ligar o agente, o navegador abre **http://localhost:3789**. Só funciona neste computador e com o INICIAR.bat aberto.
+Ao ligar o agente, o navegador abre **http://localhost:3789**. Funciona neste computador, com o INICIAR.bat aberto, e no celular se você configurar.
 - **Aguardando você:** as respostas que precisam da sua aprovação. Edite o texto se quiser e clique em
   *Aprovar e enviar*, ou em *Aprovar todas*. As dúvidas do agente também aparecem aqui, com um campo para responder.
 - **Conversas para classificar:** a lista mostra só as conversas cuja classificação você ainda não confirmou. Cada uma
@@ -96,6 +98,14 @@ Ao ligar o agente, o navegador abre **http://localhost:3789**. Só funciona nest
   negócio arquiva o cartão antigo e cria outro no quadro certo.
 - Com o painel ligado, o WhatsApp não recebe mais cada sugestão: só um lembrete (no máximo a cada 30 min) quando
   há algo aguardando, além dos avisos importantes (visita combinada, erros). Os comandos com `*` continuam valendo.
+- **⏸️ Pausar respostas:** nenhuma resposta sai sozinha até você retomar. O agente continua monitorando e preparando
+  sugestões, e o que você aprovar é enviado normalmente.
+- **⏰ Adiar retorno até…:** você informa a data e o horário. Até lá o agente não procura o lead, e a conversa fica só
+  no Funil. Na hora marcada, ele avisa você e prepara um retorno, que segue a regra normal de aprovação. Se o lead
+  escrever antes, o adiamento cai. Se o computador estava desligado na hora, o retorno sai quando ele ligar, dentro do
+  horário de atendimento.
+- **Aba Pendências:** o que o observador encontrou no WhatsApp, com um botão para marcar como resolvida.
+- **No celular:** veja [CELULAR.md](CELULAR.md).
 - Para desligar o painel: `PAINEL=nao` no `config.env`. Para não abrir o navegador sozinho: `PAINEL_ABRIR=nao`.
 
 ## Como você usa

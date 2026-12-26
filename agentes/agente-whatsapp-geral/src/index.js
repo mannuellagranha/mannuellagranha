@@ -92,7 +92,8 @@ const wa = {
     await client.sendMessage(ownerChatId, MARK + text);
   },
 
-  async sendToLead(chatId, text) {
+  /** podeEnviar é conferido no último instante: a pausa geral vale até para quem já está "digitando…". */
+  async sendToLead(chatId, text, podeEnviar = () => true) {
     // limite por hora
     const hourAgo = Date.now() - 3600e3;
     while (sentTimes.length && sentTimes[0] < hourAgo) sentTimes.shift();
@@ -105,7 +106,9 @@ const wa = {
     await chat.sendSeen().catch(() => {});
     await chat.sendStateTyping().catch(() => {});
     await sleep(Math.min(2000 + text.length * 60, 12000));
-    markOut(await resolvePhone(chatId), text);
+    const telefone = await resolvePhone(chatId);
+    if (!podeEnviar()) { await chat.clearState().catch(() => {}); throw new Error('envio cancelado pela pausa geral'); }
+    markOut(telefone, text);
     await client.sendMessage(chatId, text);
     await chat.clearState().catch(() => {});
     sentTimes.push(Date.now());
@@ -169,6 +172,7 @@ const observador = new Observador({
   arquivo: path.join(config.DATA_DIR, 'observador.json'),
   log,
 });
+agent.observador = observador; // o painel mostra as pendências
 // comandos do dono: primeiro os do observador (*pendencias, *resolvido, *privado, *observar), depois os do agente
 const comandoDono = async (text) => { if (!(await observador.comando(text))) await agent.onOwnerCommand(text); };
 
@@ -202,9 +206,11 @@ async function observar(msg, chat) {
 
 // painel local de aprovação
 if (config.PAINEL) {
-  require('./painel').iniciarPainel(agent, { porta: config.PAINEL_PORTA, log }).then((p) => {
+  require('./painel').iniciarPainel(agent, { porta: config.PAINEL_PORTA, log,
+    remoto: { host: config.PAINEL_REMOTO_HOST, usuario: config.PAINEL_REMOTO_USUARIO } }).then((p) => {
     if (!p) return;
     agent.painel = p.url;
+    if (config.PAINEL_REMOTO_HOST) agent.painelRemoto = `https://${config.PAINEL_REMOTO_HOST}`;
     log.info(`Painel de aprovação: ${p.url}`);
   });
 }
@@ -231,7 +237,7 @@ client.on('ready', async () => {
   log.info(`Conectado como ${client.info.pushname} (${me}). Modo: ${config.MODO}. Sugestões vão para: ${
     config.OWNER_PHONE ? config.OWNER_PHONE : 'chat "Você" (mensagem para si mesmo)'}`);
   await wa.notifyOwner('🤖 Agente ligado (Imóvel + MML Engenharia/Solar). Mande ```*ajuda``` para ver os comandos.'
-    + (agent.painel ? ` Painel de aprovação: ${agent.painel}` : ''))
+    + (agent.painel ? ` Painel de aprovação: ${agent.painelRemoto || agent.painel}` : ''))
     .catch((e) => log.error(e));
   if (agent.painel && config.PAINEL_ABRIR && !global.__painelAberto) { // abre o painel no navegador padrão
     global.__painelAberto = true;
@@ -244,6 +250,7 @@ client.on('ready', async () => {
       agent.tick().catch((e) => log.error('Erro no follow-up', e));
       observador.tick().catch((e) => log.error('Erro no observador', e)); // pendências do WhatsApp (se ligado)
     }, 10 * 60e3);
+    setInterval(() => agent.retornos().catch((e) => log.error('Erro nos retornos adiados', e)), 60e3);
     // primeira rodada 1 minuto depois de ligar: não espera o lead escrever para retomar conversas paradas
     setTimeout(() => agent.tick().catch((e) => log.error('Erro no follow-up', e)), 60e3);
   }

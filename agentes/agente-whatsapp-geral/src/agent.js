@@ -98,6 +98,9 @@ class Agent {
     this.store.data.manual ||= {};     // cartão -> { etapa?, qualidade? } fixados por você no painel
     this.store.data.autoConv ||= {};   // conversa -> true (agente responde sozinho) | false (sempre pedir aprovação)
     this.atividade = [];               // últimas ações, mostradas no painel
+    this.painelRemoto = null;          // endereço para abrir no celular (Tailscale), quando configurado
+    this.observador = null;            // observador de pendências, mostrado no painel
+    this.store.data.pausaGeral ||= false; // true: nenhuma resposta sai sozinha; o monitoramento continua
     this.painel = null;                // endereço do painel local, quando ligado
     this.store.data.chatOfKey ||= {};  // telefone -> id da conversa (o WhatsApp usa dois ids para a mesma pessoa)
     this.store.data.confirmadas ||= {}; // conversa -> quando você confirmou a classificação no painel (sai da tela inicial)
@@ -124,7 +127,7 @@ class Agent {
     if (!aguardaAprovacao || Date.now() - (this.ultLembrete || 0) < 30 * 60e3) return undefined;
     this.ultLembrete = Date.now();
     const n = this.store.openItems().filter((i) => i.kind !== 'ignored').length;
-    return this.wa.notifyOwner(`🔔 ${n} resposta(s) aguardando você no painel: ${this.painel}`);
+    return this.wa.notifyOwner(`🔔 ${n} resposta(s) aguardando você no painel: ${this.painelRemoto || this.painel}`);
   }
 
   /** Estado mostrado no painel. */
@@ -137,7 +140,8 @@ class Agent {
       auto: Boolean(i.payload.auto), ts: i.ts, chatId: i.chatId, cardId: i.cardId || '', k: i.negocio || '' }));
     // tela inicial: só as conversas cuja classificação você ainda não confirmou; as confirmadas ficam no Funil
     const rotas = Object.entries(this.store.data.route).filter(([, r]) => r.key);
-    const conversas = rotas.filter(([chatId]) => !this.store.data.confirmadas[chatId]).map(([chatId, r]) => {
+    const adiada = (chatId) => Boolean((this.store.data.conv[chatId] || {}).adiadoAte); // adiadas só aparecem no Funil
+    const conversas = rotas.filter(([chatId]) => !this.store.data.confirmadas[chatId] && !adiada(chatId)).map(([chatId, r]) => {
       const c = this.store.data.conv[chatId] || {};
       const a = this.store.data.autoConv[chatId];
       const palpite = c.palpite || {};
@@ -150,7 +154,8 @@ class Agent {
         followups: c.followups || 0, encerrado: Boolean(c.encerrado), visita: c.visita || '' };
     }).sort((x, y) => y.ultima - x.ultima);
     const negocios = Object.entries(config.NEGOCIOS).map(([k, n]) => ({ k, nome: `${n.emoji} ${n.nome}`, modo: this._modo(k) }));
-    return { pend, conversas, classificadas: rotas.length - conversas.length, negocios, atividade: this.atividade.slice(0, 40),
+    return { pend, conversas, classificadas: rotas.filter(([id]) => this.store.data.confirmadas[id]).length,
+      adiadas: rotas.filter(([id]) => adiada(id)).length, pausaGeral: this.store.data.pausaGeral, negocios, atividade: this.atividade.slice(0, 40),
       maxFollowup: config.FOLLOWUP_MAX_DIAS };
   }
 
@@ -171,7 +176,7 @@ class Agent {
           return { ...c, nome: c.nome.split('–')[0].trim(), telefone, chatId, nomeWa: perfil.nome || '', foto: perfil.foto || '', negocio: k === 'mml' && c.frente === 'solar' ? 'solar' : k,
             modo: !chatId ? '' : this.store.data.paused.includes(chatId) ? 'pausada' : a === true ? 'auto' : a === false ? 'aprovar' : 'padrao',
             etapaFixa: Boolean(fixo.etapa), qualidadeFixa: Boolean(fixo.qualidade), visita: conv.visita || '',
-            followups: conv.followups || 0, encerrado: Boolean(conv.encerrado) };
+            followups: conv.followups || 0, encerrado: Boolean(conv.encerrado), adiadoAte: conv.adiadoAte || 0 };
         }) });
     }
     const ignoradas = this.store.openItems().filter((i) => i.kind === 'ignored').slice(-30).reverse().map((i) => ({
@@ -214,7 +219,7 @@ class Agent {
         const conv = chatId && this.store.data.conv[chatId];
         if (conv) { // Perdido/Fechado param as retomadas; voltar ao funil religa
           conv.encerrado = ['perdido', 'fechado'].includes(d.etapa);
-          if (!conv.encerrado) conv.followups = 0;
+          if (!conv.encerrado) conv.followups = 0; else conv.adiadoAte = 0;
           if (conv.encerrado) for (const i of this.store.openFor(chatId, 'draft')) this.store.close(i.code, 'expired');
         }
       } else { delete fixo.etapa; feito.push('etapa automática'); }
@@ -260,10 +265,14 @@ class Agent {
   /** Ações vindas do painel. Devolve { ok, erro? }. */
   async painelAcao(acao, d = {}) {
     if (acao === 'reclassificar') return this._reclassificar(d);
+    if (acao === 'pausa-geral') return this._pausaGeral(d.ligar === true);
+    if (acao === 'adiar') return this._adiar(d.chatId, Number(d.ate) || 0);
+    if (acao === 'resolver-pendencia') return this._resolverPendencia(Number(d.id));
     if (acao === 'confirmar') return this._confirmar(d);
     if (acao === 'confirmar-todas') { // confirma todas as conversas da tela inicial com a classificação provável
       let n = 0;
       for (const [chatId, r] of Object.entries(this.store.data.route)) {
+        if ((this.store.data.conv[chatId] || {}).adiadoAte) continue; // não está na lista que você viu
         if (r.key && !this.store.data.confirmadas[chatId]) { this.store.data.confirmadas[chatId] = this.clock(); n++; }
       }
       this.store.save();
@@ -377,6 +386,38 @@ class Agent {
   }
 
   // ---------------------------------------------------------- estado da conversa (follow-up/limites)
+  /** Botão "Pausar respostas": nada sai sozinho até você retomar. Mensagens, sugestões e observador continuam. */
+  async _pausaGeral(ligar) {
+    this.store.data.pausaGeral = ligar;
+    if (ligar) { // o que ia sair sozinho passa a esperar a sua aprovação
+      for (const t of this.timers.values()) clearTimeout(t);
+      this.timers.clear();
+      for (const i of this.store.openItems()) if (i.kind === 'draft') i.payload.auto = false;
+    }
+    this.store.save();
+    await this._info(ligar ? '⏸️ Respostas automáticas pausadas. Continuo monitorando e preparando sugestões.'
+      : '▶️ Respostas automáticas retomadas. O que ficou esperando na pausa ainda precisa da sua aprovação.');
+    return { ok: true };
+  }
+
+  /** Pendências abertas do observador, para o painel (as mais antigas primeiro). */
+  painelPendencias() {
+    const o = this.observador;
+    if (!o || !o.ligado) return { ligado: false, itens: [] };
+    return { ligado: true, itens: o._abertas().sort((a, b) => a.desde - b.desde).map((p) => ({
+      id: p.id, tipo: p.tipo, nome: p.nome || '', autor: p.autor || '', desde: p.desde, atrasado: Boolean(p.atrasado),
+      titulo: p.tipo === 'pessoal' ? 'Aguardando você' : p.titulo })) };
+  }
+
+  async _resolverPendencia(id) {
+    const o = this.observador;
+    const p = o && o.ligado && o._abertas().find((x) => x.id === id);
+    if (!p) return { ok: false, erro: 'Essa pendência não está mais aberta.' };
+    await o._fechar(p, '✅ Marcada como resolvida por você no painel.');
+    o.salvar();
+    return { ok: true };
+  }
+
   /** Negócio no formato do painel: imovel, mml (Engenharia) ou solar. */
   _negocioDaRota(r) { return r.negocio === 'mml' && r.frente === 'solar' ? 'solar' : r.negocio; }
 
@@ -456,7 +497,7 @@ class Agent {
 
   _registrarEntrada(chatId) {
     const c = this._conv(chatId);
-    Object.assign(c, { lastIn: this.clock(), outs: [], followups: 0, lastFollowupAt: 0, encerrado: false });
+    Object.assign(c, { lastIn: this.clock(), outs: [], followups: 0, lastFollowupAt: 0, encerrado: false, adiadoAte: 0 });
     this.store.save();
   }
 
@@ -643,7 +684,7 @@ class Agent {
     // conversa aprovada no painel: o agente segue sozinho; "sempre aprovar": nunca; padrão: regra do negócio
     if (draft.resposta && draft.resposta.replace(/[^\p{L}\p{N}]/gu, '').length < 6) draft.confianca = 'baixa'; // "ok", "sim": nunca sozinho
     const convAuto = this.store.data.autoConv[lead.chatId];
-    const podeSozinho = draft.resposta && !draft.encaminhar && !qCodes.length
+    const podeSozinho = !this.store.data.pausaGeral && draft.resposta && !draft.encaminhar && !qCodes.length
       && !['proposta'].includes(draft.etapa) && !this.store.data.paused.includes(lead.chatId)
       && (convAuto === true || (convAuto !== false && draft.confianca === 'alta' && this._autonomo(rota.negocio)));
     if (podeSozinho) return this._agendarEnvio(code, card, rota, draft, lastText, opts);
@@ -899,7 +940,7 @@ class Agent {
     conv.lastIn = ins.length ? Math.max(...ins) : 0;
     conv.outs = hist.filter((h) => h.fromMe && h.ts > conv.lastIn).map((h) => h.ts);
     conv.lastOut = conv.outs.length ? Math.max(...conv.outs) : 0;
-    Object.assign(conv, { followups: 0, lastFollowupAt: 0, encerrado: false });
+    Object.assign(conv, { followups: 0, lastFollowupAt: 0, encerrado: false, adiadoAte: 0 });
     this.store.save();
     const last = hist[hist.length - 1];
     if (last && !last.fromMe && isText(last.kind)) { // está esperando resposta: já sugere
@@ -938,11 +979,14 @@ class Agent {
       return this._info(`⏳ ${p.cardName} já tem ${hoje} mensagens sem resposta hoje `
         + `(limite: ${config.MAX_SEM_RESPOSTA_DIA}). Para enviar mesmo assim: ${C(`forçar ${item.code}`)}`);
     }
+    const podeEnviar = () => !(automatico && this.store.data.pausaGeral);
+    if (!podeEnviar()) return undefined; // pausa geral: a sugestão continua aberta, esperando você
     this.enviando.add(item.code);
     try {
-      await this.wa.sendToLead(item.chatId, text);
+      await this.wa.sendToLead(item.chatId, text, podeEnviar);
     } catch (e) {
       this.enviando.delete(item.code);
+      if (!podeEnviar()) return undefined;
       this.log.error('Falha no envio', e);
       return this.wa.notifyOwner(`❌ Não consegui enviar para ${p.cardName}: ${e.message}`);
     }
@@ -1097,13 +1141,14 @@ class Agent {
     const t = this.clock();
     if (!this._horarioPermitido(t)) return;
     await this._sincronizarHistorico().catch((e) => this.log.error('Erro ao sincronizar histórico', e));
+    if (this.store.data.pausaGeral) return; // sem retomadas durante a pausa
     const intervalo = config.FOLLOWUP_INTERVALO_H * 3600e3;
     let feitos = 0;
     for (const [chatId, rota] of Object.entries(this.store.data.route)) {
       if (feitos >= config.FOLLOWUP_POR_RODADA) break; // as demais ficam para a próxima rodada (10 min)
       try {
         const c = this.store.data.conv[chatId];
-        if (!c || c.encerrado || !rota.key) continue;
+        if (!c || c.encerrado || c.adiadoAte || !rota.key) continue; // adiada: quem cuida é o retornos()
         if (this.store.data.paused.includes(chatId) || this.store.data.ignored.includes(chatId)) continue;
 
         // sugestões paradas há quase um dia expiram; uma sugestão recente ainda aberta bloqueia a retomada
@@ -1124,11 +1169,58 @@ class Agent {
     }
   }
 
-  async _followup(chatId, rota, c) {
+  /** "Adiar retorno até": sem retomadas até a data (ms). ate = 0 cancela. Se o lead escrever antes, o adiamento cai. */
+  async _adiar(chatId, ate) {
+    const rota = this.store.data.route[chatId];
+    if (!rota || !rota.key) return { ok: false, erro: 'Conversa não encontrada.' };
+    if (ate && ate <= this.clock()) return { ok: false, erro: 'Escolha uma data e um horário no futuro.' };
+    if (ate > this.clock() + 366 * 86400e3) return { ok: false, erro: 'Escolha uma data em até 1 ano.' };
+    const abertas = this.store.openFor(chatId, 'draft');
+    if (ate && this.enviando && abertas.some((i) => this.enviando.has(i.code))) return { ok: false, erro: 'Uma resposta está sendo enviada agora. Tente de novo em instantes.' };
+    if (ate) for (const i of abertas) { clearTimeout(this.timers.get(i.code)); this.timers.delete(i.code); this.store.close(i.code, 'postponed'); }
+    const c = this._conv(chatId);
+    c.adiadoAte = ate;
+    if (ate) Object.assign(c, { encerrado: false, followups: 0 });
+    this.store.save();
+    const quando = new Date(ate).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+    const txt = ate ? `⏰ Retorno adiado até ${quando}` : '⏰ Adiamento do retorno cancelado';
+    try {
+      const crm = this.crms[rota.negocio];
+      const card = await crm.findLead(rota.key);
+      if (card) await crm.comment(card.id, `${txt} (${now()}).`);
+    } catch (e) { this.log.error('Não consegui anotar o adiamento no Trello', e.message); }
+    await this._info(`${txt}: *${rota.name || rota.key}*`);
+    return { ok: true };
+  }
+
+  /** A cada minuto: prepara os retornos adiados que venceram, no horário que você escolheu. */
+  async retornos() {
+    const t = this.clock();
+    for (const [chatId, rota] of Object.entries(this.store.data.route)) {
+      const c = this.store.data.conv[chatId];
+      if (!c || !c.adiadoAte || c.adiadoAte > t) continue;
+      // o computador estava desligado na hora marcada: não escreve para o lead de madrugada
+      if (t - c.adiadoAte > 3600e3 && !this._horarioPermitido(t)) continue;
+      Object.assign(c, { adiadoAte: 0, followups: 1, lastFollowupAt: t });
+      this.store.save();
+      const aviso = `⏰ Hora de retornar para *${rota.name || rota.key}* (${this._tag(rota)}).`;
+      await this._info(aviso);
+      if (this.painel) await Promise.resolve(this.wa.notifyOwner(aviso)).catch((e) => this.log.error('Aviso de retorno', e.message));
+      if (this.store.data.paused.includes(chatId)) continue; // você atende essa conversa: só avisa
+      try { await this._followup(chatId, rota, c, true); } catch (e) {
+        this.log.error('Erro preparando o retorno adiado', e);
+        if (!c.adiadoAte && (c.lastIn || 0) < t) { c.adiadoAte = this.clock() + 10 * 60e3; this.store.save(); } // tenta de novo em 10 min
+      }
+    }
+  }
+
+  /** pedido = retorno que você marcou: nunca encerra a conversa por conta própria. */
+  async _followup(chatId, rota, c, pedido = false) {
     const crm = this.crms[rota.negocio];
     const card = await crm.findLead(rota.key);
     if (!card) return;
     const hLead = limpar(await crm.comments(card.id)).filter((l) => /^📩 Lead \([^)]*\): (?!\[)/.test(l));
+    if (!hLead.length && pedido) return undefined;
     if (!hLead.length) { c.encerrado = true; this.store.save(); return undefined; } // nunca escreveu texto: não insiste
     const horas = (this.clock() - Math.max(c.lastIn || 0, c.lastOut || 0)) / 3600e3;
     const draft = await this.brain.draftReply({
@@ -1137,6 +1229,8 @@ class Agent {
       followup: { tentativa: c.followups, max: config.FOLLOWUP_MAX_DIAS, horasSemResposta: horas,
         leadFalouPorUltimo: (c.lastIn || 0) > (c.lastOut || 0) },
     });
+    if ((c.lastIn || 0) > (c.lastFollowupAt || 0)) return undefined; // o lead escreveu enquanto preparava
+    if (!draft.resposta && pedido) return this._info(`✍️ Não consegui sugerir um retorno para *${rota.name || rota.key}*. Escreva direto pelo WhatsApp.`);
     if (!draft.resposta) return this._encerrar(chatId, rota, c, 'o agente avaliou que não vale insistir');
     const lead = { chatId, key: rota.key, name: rota.name };
     return this._present(card, lead, rota, draft,

@@ -1,9 +1,22 @@
-// Painel local de aprovação: http://localhost:PORTA (só acessível neste computador)
+// Painel de aprovação: http://localhost:PORTA. Escuta só neste computador. Pelo celular, chega pelo Tailscale Serve,
+// que entrega o pedido aqui com o login de quem acessou (cabeçalho Tailscale-User-Login).
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-function iniciarPainel(agent, { porta, log }) {
+/**
+ * Quem pode usar o painel. Pedido que passou por um proxy é sempre remoto, mesmo que diga "localhost": só entra com
+ * o endereço configurado E o seu login do Tailscale. Pelo Funnel (internet aberta) o login não vem, então é negado.
+ */
+function autorizado(headers, remoto = {}) {
+  const host = (headers.host || '').toLowerCase().replace(/:\d+$/, '');
+  const veioDeProxy = Object.keys(headers).some((h) => /^(tailscale-|x-forwarded-|forwarded$|via$|cf-)/.test(h));
+  if (!veioDeProxy && ['localhost', '127.0.0.1'].includes(host)) return true;
+  if (!remoto.host || !remoto.usuario) return false;
+  return host === remoto.host && (headers['tailscale-user-login'] || '').trim().toLowerCase() === remoto.usuario;
+}
+
+function iniciarPainel(agent, { porta, log, remoto }) {
   const html = () => fs.readFileSync(path.join(__dirname, 'painel.html'), 'utf8');
   const json = (res, code, obj) => {
     res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -12,9 +25,10 @@ function iniciarPainel(agent, { porta, log }) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      // só aceita chamadas feitas a partir deste computador
-      const host = (req.headers.host || '').split(':')[0];
-      if (!['localhost', '127.0.0.1'].includes(host)) return json(res, 403, { ok: false });
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      if (!autorizado(req.headers, remoto)) return json(res, 403, { ok: false, erro: 'Acesso negado.' });
 
       if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -22,6 +36,7 @@ function iniciarPainel(agent, { porta, log }) {
       }
       if (req.method === 'GET' && req.url === '/api/estado') return json(res, 200, agent.painelEstado());
       if (req.method === 'GET' && req.url === '/api/funil') return json(res, 200, await agent.painelFunil());
+      if (req.method === 'GET' && req.url === '/api/pendencias') return json(res, 200, agent.painelPendencias());
       const foto = req.method === 'GET' && req.url.match(/^\/api\/foto\/([0-9a-f]{40})(?:\?|$)/); // foto do WhatsApp (dados/fotos)
       if (foto) {
         const arq = path.join(agent.fotosDir, `${foto[1]}.jpg`);
@@ -51,4 +66,4 @@ function iniciarPainel(agent, { porta, log }) {
   });
 }
 
-module.exports = { iniciarPainel };
+module.exports = { iniciarPainel, autorizado };
