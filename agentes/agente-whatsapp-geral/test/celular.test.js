@@ -12,6 +12,9 @@ const doDono = { host: remoto.host, 'x-forwarded-for': '100.64.0.2', 'tailscale-
 test('acesso: só o próprio computador, ou o dono pelo endereço do Tailscale', () => {
   assert.equal(autorizado({ host: 'localhost:3789' }, remoto), true);
   assert.equal(autorizado(doDono, remoto), true);
+  const comPorta = { ...remoto, host: `${remoto.host}:8443` }; // Tailscale Serve em outra porta
+  assert.equal(autorizado({ ...doDono, host: comPorta.host }, comPorta), true);
+  assert.equal(autorizado({ ...doDono, host: 'outro.rede-teste.ts.net:8443' }, comPorta), false);
   assert.equal(autorizado(doDono, {}), false);                                                    // remoto não configurado
   assert.equal(autorizado({ ...doDono, 'tailscale-user-login': 'outro@exemplo.invalid' }, remoto), false);
   assert.equal(autorizado({ host: remoto.host, 'x-forwarded-for': '1.2.3.4' }, remoto), false);   // Funnel: sem login

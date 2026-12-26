@@ -13,7 +13,7 @@ function autorizado(headers, remoto = {}) {
   const veioDeProxy = Object.keys(headers).some((h) => /^(tailscale-|x-forwarded-|forwarded$|via$|cf-)/.test(h));
   if (!veioDeProxy && ['localhost', '127.0.0.1'].includes(host)) return true;
   if (!remoto.host || !remoto.usuario) return false;
-  return host === remoto.host && (headers['tailscale-user-login'] || '').trim().toLowerCase() === remoto.usuario;
+  return host === remoto.host.replace(/:\d+$/, '') && (headers['tailscale-user-login'] || '').trim().toLowerCase() === remoto.usuario;
 }
 
 function iniciarPainel(agent, { porta, log, remoto }) {

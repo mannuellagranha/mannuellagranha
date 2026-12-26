@@ -413,7 +413,7 @@ class Agent {
     const o = this.observador;
     const p = o && o.ligado && o._abertas().find((x) => x.id === id);
     if (!p) return { ok: false, erro: 'Essa pendência não está mais aberta.' };
-    await o._fechar(p, '✅ Marcada como resolvida por você no painel.');
+    await o._fechar(p, `✅ ${p.titulo || 'Pendência'} – marcada como resolvida por você no painel.`);
     o.salvar();
     return { ok: true };
   }

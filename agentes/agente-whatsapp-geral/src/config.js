@@ -119,7 +119,7 @@ const config = {
   PAINEL_PORTA: Number(env('PAINEL_PORTA', '3789')),
   PAINEL_ABRIR: !['nao', 'não', 'false', '0'].includes(env('PAINEL_ABRIR', 'sim').toLowerCase()),
   // Painel pelo celular, só pela rede privada do Tailscale (ver CELULAR.md). Vazio = só neste computador.
-  PAINEL_REMOTO_HOST: env('PAINEL_REMOTO_HOST').trim().toLowerCase(),       // ex.: agente.sua-rede.ts.net
+  PAINEL_REMOTO_HOST: env('PAINEL_REMOTO_HOST').trim().toLowerCase(),       // ex.: agente.sua-rede.ts.net ou agente.sua-rede.ts.net:8443
   PAINEL_REMOTO_USUARIO: env('PAINEL_REMOTO_USUARIO').trim().toLowerCase(), // o seu login do Tailscale
   // ---- Observador de pendências do WhatsApp (só leitura; nunca envia mensagens). Desligado por padrão.
   OBSERVADOR: ['sim', 'true', '1'].includes(env('OBSERVADOR', 'nao').toLowerCase()),
@@ -152,8 +152,8 @@ config.validate = () => {
   if (Boolean(config.PAINEL_REMOTO_HOST) !== Boolean(config.PAINEL_REMOTO_USUARIO)) {
     throw new Error('Para abrir o painel no celular, preencha PAINEL_REMOTO_HOST e PAINEL_REMOTO_USUARIO (os dois).');
   }
-  if (config.PAINEL_REMOTO_HOST && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(config.PAINEL_REMOTO_HOST)) {
-    throw new Error('PAINEL_REMOTO_HOST deve ter só o nome, sem https:// e sem barra. Ex.: agente.sua-rede.ts.net');
+  if (config.PAINEL_REMOTO_HOST && !/^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/.test(config.PAINEL_REMOTO_HOST)) {
+    throw new Error('PAINEL_REMOTO_HOST deve ter só o nome, sem https:// e sem barra. Ex.: agente.sua-rede.ts.net ou agente.sua-rede.ts.net:8443');
   }
   if (!['exclusivo', 'pessoal'].includes(config.MODO)) {
     throw new Error('MODO deve ser "exclusivo" ou "pessoal"');

@@ -9,7 +9,7 @@ const { Agent } = require('./agent');
 const { Brain } = require('./brain');
 const { Store } = require('./store');
 const { TrelloCRM, digits } = require('./trello');
-const { Observador } = require('./observador');
+const { Observador, veioDeAnuncio } = require('./observador');
 
 // ---------------------------------------------------------------- log em tela + arquivo
 fs.mkdirSync(config.DATA_DIR, { recursive: true });
@@ -170,6 +170,8 @@ const observador = new Observador({
   ask: (system, user, max) => agent.brain._ask(system, user, max),
   avisar: (t) => wa.notifyOwner(t),
   arquivo: path.join(config.DATA_DIR, 'observador.json'),
+  // conversa que o agente já atende como interessado no imóvel anunciado
+  leadImovel: (chatId) => ((agent.store.data.route || {})[chatId] || {}).negocio === 'imovel',
   log,
 });
 agent.observador = observador; // o painel mostra as pendências
@@ -197,6 +199,7 @@ async function observar(msg, chat) {
       }
     } else {
       ev.phone = await resolvePhone(chatId);
+      ev.anuncio = !msg.fromMe && veioDeAnuncio(msg._data); // clicou em anúncio do Facebook/Instagram
       const contato = await chat.getContact().catch(() => null);
       ev.chatName = (contato && (contato.name || contato.pushname)) || chat.name || ev.phone;
     }

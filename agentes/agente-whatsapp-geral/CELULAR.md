@@ -20,6 +20,8 @@ dentro da sua rede privada. Nenhuma porta é aberta no roteador e nada fica púb
    PAINEL_REMOTO_HOST=agente.sua-rede.ts.net
    PAINEL_REMOTO_USUARIO=o login da sua conta do Tailscale
    ```
+   **Outro agente já usa esse endereço neste computador?** Publique este em outra porta com
+   `tailscale serve --bg --https=8443 3789` e preencha `PAINEL_REMOTO_HOST=agente.sua-rede.ts.net:8443`.
 4. Feche e abra o agente.
 5. No celular, com o Tailscale ligado, abra o endereço e salve na tela de início.
 

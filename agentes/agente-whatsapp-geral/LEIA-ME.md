@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.4.0 (26/12/2026):** o observador junta as pendências de cada pessoa num cartão com checklist e deixa de fora
+> imóvel vindo de anúncio e assunto de marketplace. O endereço do painel no celular aceita porta (`:8443`).
+>
 > **Versão 1.3.0 (26/12/2026):** painel no celular pelo Tailscale, pausa geral, adiar retorno e aba Pendências.
 >
 > **Versão 1.2.0 (26/12/2026):** o painel ganhou a lista *Conversas para classificar*, com a foto e o nome do
@@ -282,9 +285,15 @@ Estado local em `dados/observador.json` (os textos ficam lá só até a próxima
 - **Ligar:** no `config.env`, `OBSERVADOR=sim` e reinicie o agente. Só registra mensagens a partir daí (não lê o passado).
 - **A cada 10 minutos** (mesmo laço do follow-up, mas sem limite de horário) analisa o que chegou e mexe na lista
   **PENDÊNCIAS WHATSAPP** do quadro "00. Pessoal". O título do cartão começa com a data em que a pendência surgiu.
+- **Um cartão por pessoa**, com as pendências em checklist (a mesma pessoa no grupo e no privado usa o mesmo cartão).
+  Pendência nova entra no cartão aberto. Se ele já foi concluído, movido ou arquivado, abre um cartão novo.
+  Item marcado no Trello fecha a pendência; desmarcado, reabre. Cartões do formato antigo viram checklist sozinhos.
+- **Fora do Trello:** interessado em imóvel que veio de anúncio do Facebook/Instagram (marca de anúncio na mensagem, texto
+  que cita o anúncio ou conversa que o agente já atende como lead do imóvel) e assunto de Mercado Livre, Amazon, Shopee e
+  semelhantes. Imóvel sem sinal de anúncio entra. O que foi ignorado aparece no `dados/agente.log`.
 - **Fechar:** só quando a sua resposta tem relação com a pendência (o Claude decide). Perguntas e esclarecimentos viram
-  comentário no cartão (pergunta e resposta). Fechado → lista do **mês corrente** (`TAREFAS DEZEMBRO/26`); se não
-  existir, é criada logo abaixo de PENDÊNCIAS WHATSAPP. Cartão que você tirar da lista no Trello deixa de ser acompanhado.
+  comentário no cartão (pergunta e resposta). Com todos os itens marcados, o cartão vai para a lista do **mês corrente** (`TAREFAS DEZEMBRO/26`); se não
+  existir, é criada logo abaixo de PENDÊNCIAS WHATSAPP. Cartão que você tirar da lista ou marcar como concluído deixa de ser acompanhado.
 - **Pessoal/família:** só "Aguardando você há X horas", com quem e desde quando, sem o assunto. Depois que a conversa é
   classificada como pessoal, o texto dela não vai mais ao Claude; qualquer resposta sua nela fecha o cartão.
   Mensagens só de "ok", "obrigado", emoji ou figurinha não deixam ninguém aguardando.
