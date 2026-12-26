@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.2.0 (26/12/2026):** o painel ganhou a lista *Conversas para classificar*, com a foto e o nome do
+> WhatsApp de cada contato e os palpites do agente em tags (veja "Painel de aprovação").
+>
 > **O que mudou na versão 1.1.0 (26/12/2026).** É o mesmo agente que rodava em
 > `E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp`. Agora ele fica no repositório
 > `mannuellagranha/mannuellagranha`, na pasta `agentes\agente-whatsapp-geral`. As três funções seguem no mesmo
@@ -62,7 +65,19 @@ período não são respondidas pelo agente.
 Ao ligar o agente, o navegador abre **http://localhost:3789**. Só funciona neste computador e com o INICIAR.bat aberto.
 - **Aguardando você:** as respostas que precisam da sua aprovação. Edite o texto se quiser e clique em
   *Aprovar e enviar*, ou em *Aprovar todas*. As dúvidas do agente também aparecem aqui, com um campo para responder.
-- **Conversas:** escolha o modo de cada lead:
+- **Conversas para classificar:** a lista mostra só as conversas cuja classificação você ainda não confirmou. Cada uma
+  traz a foto e o nome do WhatsApp do contato, o telefone e, em tags, os palpites do agente: o negócio (Imóvel, MML
+  Engenharia ou MML Solar), a etapa do funil e a qualidade (A a D).
+  - Clique na tag verde do negócio (a que tem ✓) para confirmar. A conversa sai da lista e passa a aparecer só na
+    aba Funil. Depois disso o agente continua mudando a etapa e a qualidade sozinho, como antes.
+  - Clique na tag de outro negócio para mudar a conversa para ele e confirmar. O painel pede confirmação antes,
+    porque o cartão muda de quadro no Trello.
+  - Salvar no botão ⋯ e assumir um lead também contam como classificar.
+  - *Confirmar todas* confirma de uma vez todas as conversas da lista, com os palpites do agente.
+  - As respostas que aguardam aprovação continuam em *Aguardando você*, mesmo de conversas já classificadas.
+  - A foto e o nome são buscados no WhatsApp em segundo plano e renovados a cada 6 horas. Contatos que escondem
+    a foto pela privacidade aparecem com a inicial do nome.
+- **Modo de atendimento** (o seletor embaixo de cada conversa):
   - *Aprovada: agente segue sozinho*: você aprova a conversa uma vez e ele responde e faz as retomadas sem perguntar.
     Só volta para você em negociação/proposta ou quando não sabe a resposta.
   - *Sempre me perguntar*: toda mensagem dessa conversa passa pelo painel.
@@ -231,7 +246,8 @@ Cada quadro tem a sua base de conhecimento na primeira coluna:
 ## Arquivos
 - `dados/agente.log`: registro de tudo o que o agente fez.
 - `dados/sessao/`: login do WhatsApp. Apague essa pasta para conectar outro número.
-- `dados/estado.json`: sugestões e dúvidas em aberto.
+- `dados/estado.json`: sugestões e dúvidas em aberto, e as conversas que você já classificou no painel.
+- `dados/fotos/`: fotos do WhatsApp dos contatos, mostradas no painel. Pode apagar: o agente baixa de novo.
 
 ## Problemas comuns
 - **QR não aparece ou a janela fecha:** apague `dados/sessao` e rode de novo.

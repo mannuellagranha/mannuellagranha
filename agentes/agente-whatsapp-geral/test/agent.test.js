@@ -831,3 +831,116 @@ test('simulação CAIXA: se o site falhar, avisa você e encaminha', async () =>
   assert.ok(owner.some((o) => /Não consegui simular na CAIXA/.test(o)));
   assert.match(owner.at(-1), /Precisa de você/);
 });
+
+test('painel: conversa sai da tela inicial quando você confirma; tags com a classificação provável', async () => {
+  const { agent, crms } = setup();
+  const quadro = (crm) => async () => Object.values(crm.cards).filter((c) => !c.closed).map((c) => ({ cardId: c.id, nome: c.name, etapa: c.list, qualidade: c.quality || '', frente: c.frente || 'engenharia', ultima: 1 }));
+  for (const c of Object.values(crms)) { c.quadro = quadro(c); c.arquivar = async function (id) { this.cards[id].closed = true; }; }
+  await agent.onLeadMessage(msg('O apto está à venda?'));
+  await agent.onLeadMessage(msg('Preciso de um projeto elétrico', CLI));
+  let e = agent.painelEstado();
+  assert.equal(e.conversas.length, 2);
+  const joao = e.conversas.find((c) => c.chatId === LEAD.chatId);
+  assert.deepEqual([joao.negocio, joao.etapa, joao.etapaNome, joao.qualidade], ['imovel', 'conversa', 'Em conversa', 'B']);
+  assert.equal(e.conversas.find((c) => c.chatId === CLI.chatId).negocio, 'mml');
+
+  // tag do negócio provável: confirma; as aprovações continuam na tela inicial
+  assert.equal((await agent.painelAcao('confirmar', { chatId: LEAD.chatId, negocio: 'imovel' })).ok, true);
+  e = agent.painelEstado();
+  assert.deepEqual(e.conversas.map((c) => c.chatId), [CLI.chatId]);
+  assert.equal(e.classificadas, 1);
+  assert.equal(e.pend.filter((p) => p.chatId === LEAD.chatId).length, 1);
+  // nova mensagem: continua fora da tela inicial, e o agente segue mudando a etapa sozinho
+  crms.imovel.cards.i1.list = 'novo';
+  await agent.onLeadMessage(msg('Tem vaga no apto?'));
+  assert.equal(crms.imovel.cards.i1.list, 'conversa');
+  assert.deepEqual(agent.painelEstado().conversas.map((c) => c.chatId), [CLI.chatId]);
+
+  // tag de outro negócio: muda e confirma
+  assert.equal((await agent.painelAcao('confirmar', { chatId: CLI.chatId, negocio: 'solar' })).ok, true);
+  assert.equal(agent.store.data.route[CLI.chatId].frente, 'solar');
+  assert.equal(agent.painelEstado().conversas.length, 0);
+  assert.equal(agent.painelEstado().classificadas, 2);
+
+  // pedidos inválidos não confirmam nada
+  assert.equal((await agent.painelAcao('confirmar', { chatId: 'nao-existe@c.us' })).ok, false);
+  assert.equal((await agent.painelAcao('confirmar', { chatId: LEAD.chatId, negocio: 'nao' })).ok, false);
+
+  // assumir pelo painel já é classificar
+  assert.equal((await agent.painelAcao('assumir', { query: '51933334444', negocio: 'mml' })).ok, true);
+  assert.equal(agent.painelEstado().conversas.length, 0);
+
+  // "não é lead" tira a conversa e a confirmação
+  assert.equal((await agent.painelAcao('reclassificar', { k: 'imovel', cardId: 'i1', negocio: 'nao' })).ok, true);
+  assert.equal(agent.store.data.confirmadas[LEAD.chatId], undefined);
+});
+
+test('painel: reclassificar confirma, e "confirmar todas" esvazia a tela inicial', async () => {
+  const { agent, crms } = setup();
+  const quadro = (crm) => async () => Object.values(crm.cards).map((c) => ({ cardId: c.id, nome: c.name, etapa: c.list, qualidade: c.quality || '', frente: c.frente || 'engenharia', ultima: 1 }));
+  for (const c of Object.values(crms)) c.quadro = quadro(c);
+  await agent.onLeadMessage(msg('O apto está à venda?'));
+  await agent.onLeadMessage(msg('Preciso de um projeto elétrico', CLI));
+  await agent.onLeadMessage(msg('Quero ver o apto', { chatId: '5551944445555@c.us', key: '5551944445555', name: 'Ana' }));
+  assert.equal(agent.painelEstado().conversas.length, 3);
+  assert.equal((await agent.painelAcao('reclassificar', { k: 'imovel', cardId: 'i1', qualidade: 'A' })).ok, true);
+  assert.equal(agent.painelEstado().conversas.length, 2);
+  assert.deepEqual(await agent.painelAcao('confirmar-todas'), { ok: true, n: 2 });
+  assert.equal(agent.painelEstado().conversas.length, 0);
+  assert.equal(agent.painelEstado().classificadas, 3);
+});
+
+test('painel: foto e nome do WhatsApp, buscados em segundo plano e servidos pelo painel', async (t) => {
+  const fs = require('fs'); const os = require('os'); const path = require('path');
+  const { iniciarPainel } = require('../src/painel');
+  const { agent } = setup();
+  agent.fotosDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fotos-'));
+  t.after(() => fs.rmSync(agent.fotosDir, { recursive: true, force: true }));
+  let conectado = false;
+  const pedidos = [];
+  agent.wa.perfil = async (chatId) => {
+    pedidos.push(chatId);
+    return conectado ? { nome: 'João Silva', foto: 'https://pps.whatsapp.net/v/t61/foto.jpg' } : null;
+  };
+  const baixados = [];
+  agent.baixar = async (url) => { baixados.push(url); return { ok: true, headers: new Headers({ 'content-type': 'image/jpeg' }), arrayBuffer: async () => Buffer.from('JPEG') }; };
+  await agent.onLeadMessage(msg('O apto está à venda?'));
+
+  // WhatsApp ainda não conectou: sem foto e sem nome, e tenta de novo na próxima atualização
+  assert.equal(agent.painelEstado().conversas[0].nomeWa, '');
+  await agent.filaPerfis;
+  conectado = true;
+  agent.painelEstado();
+  await agent.filaPerfis;
+  const e = agent.painelEstado();
+  const c = e.conversas[0];
+  assert.equal(c.nomeWa, 'João Silva');
+  assert.match(c.foto, /^\/api\/foto\/[0-9a-f]{40}\?v=\d+$/);
+  assert.equal(e.pend[0].nomeWa, 'João Silva');
+  assert.equal(e.pend[0].foto, c.foto);
+  await agent.filaPerfis;
+  assert.equal(pedidos.length, 2);                 // não busca de novo antes de 6 h
+  assert.equal(baixados.length, 1);
+
+  const p = await iniciarPainel(agent, { porta: 0, log: { error() {} } });
+  const url = (x) => `http://localhost:${p.server.address().port}${x}`;
+  try {
+    const r = await fetch(url(c.foto));
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await r.text(), 'JPEG');
+    assert.equal((await fetch(url('/api/foto/' + 'a'.repeat(40)))).status, 404);
+    assert.equal((await fetch(url('/api/foto/..%2Fconfig.env'))).status, 404);
+  } finally { p.server.close(); }
+
+  // 6 h depois: busca de novo; sem foto (privacidade do contato) ela some, o nome fica
+  agent.wa.perfil = async () => ({ nome: '', foto: '' });
+  agent.clock = () => Date.now() + 7 * 3600e3;
+  agent.painelEstado();
+  await agent.filaPerfis;
+  assert.deepEqual([agent.painelEstado().conversas[0].nomeWa, agent.painelEstado().conversas[0].foto], ['João Silva', '']);
+
+  // endereço que não é https não é baixado
+  assert.equal(await agent._guardarFoto(LEAD.chatId, 'http://exemplo.invalid/x.jpg'), '');
+  assert.equal(baixados.length, 1);
+});

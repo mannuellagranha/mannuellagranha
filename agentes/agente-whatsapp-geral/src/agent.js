@@ -1,7 +1,14 @@
 // Lógica do agente, independente do WhatsApp:
 // mensagem → triagem (imóvel / MML Engenharia / MML Solar / outro) → CRM certo no Trello →
 // sugestão do Claude → aprovação do Mannuel → envio → aprendizado
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const config = require('./config');
+
+const ETAPAS = { novo: 'Novo lead', conversa: 'Em conversa', qualificado: 'Qualificado', visita: 'Visita', proposta: 'Proposta',
+  fechado: 'Fechado', perdido: 'Perdido' };
+const PERFIL_VALIDADE = 6 * 3600e3; // foto e nome do WhatsApp são buscados de novo depois de 6 h
 
 // Comandos começam com * (ex.: *ok 15). Na mensagem, aparecem em monoespaçado para o * ficar visível.
 const C = (x) => '```*' + x + '```';
@@ -93,6 +100,11 @@ class Agent {
     this.atividade = [];               // últimas ações, mostradas no painel
     this.painel = null;                // endereço do painel local, quando ligado
     this.store.data.chatOfKey ||= {};  // telefone -> id da conversa (o WhatsApp usa dois ids para a mesma pessoa)
+    this.store.data.confirmadas ||= {}; // conversa -> quando você confirmou a classificação no painel (sai da tela inicial)
+    this.perfis = new Map();           // conversa -> { nome, foto, ts }: nome e foto do WhatsApp, mostrados no painel
+    this.filaPerfis = Promise.resolve(); // busca um perfil de cada vez, para não sobrecarregar o WhatsApp Web
+    this.fotosDir = path.join(config.DATA_DIR, 'fotos');
+    this.baixar = (url) => fetch(url, { signal: AbortSignal.timeout(15e3) }); // substituível nos testes
     this.recentes = new Map();         // telefone|texto -> horário (evita processar a mesma mensagem duas vezes)
     for (const d of this.store.openItems()) { // sugestões vazias criadas por avisos automáticos do WhatsApp
       if (d.kind === 'draft' && !d.payload.resposta && RUIDO.test(d.payload.leadMsg || '')) this.store.close(d.code, 'expired');
@@ -119,37 +131,44 @@ class Agent {
   painelEstado() {
     const pend = this.store.openItems().filter((i) => i.kind === 'draft' || i.kind === 'question').map((i) => ({
       code: i.code, kind: i.kind, tag: i.negocio ? this._tag(i) : '', nome: i.payload.cardName || i.payload.leadName || i.key,
+      telefone: i.key || '', nomeWa: this._perfil(i.chatId).nome || '', foto: this._perfil(i.chatId).foto || '',
       leadMsg: (i.payload.leadMsg || '').replace(/📩 Lead \([^)]*\): /g, ''), resposta: i.payload.resposta || '',
       pergunta: i.payload.pergunta || '', followup: i.payload.followup || 0, fotos: Boolean(i.payload.fotos),
       auto: Boolean(i.payload.auto), ts: i.ts, chatId: i.chatId, cardId: i.cardId || '', k: i.negocio || '' }));
-    const conversas = Object.entries(this.store.data.route).filter(([, r]) => r.key).map(([chatId, r]) => {
+    // tela inicial: só as conversas cuja classificação você ainda não confirmou; as confirmadas ficam no Funil
+    const rotas = Object.entries(this.store.data.route).filter(([, r]) => r.key);
+    const conversas = rotas.filter(([chatId]) => !this.store.data.confirmadas[chatId]).map(([chatId, r]) => {
       const c = this.store.data.conv[chatId] || {};
       const a = this.store.data.autoConv[chatId];
-      return { chatId, nome: r.name || r.key, telefone: r.key, tag: this._tag(r),
+      const palpite = c.palpite || {};
+      const perfil = this._perfil(chatId);
+      return { chatId, nome: r.name || r.key, telefone: r.key, tag: this._tag(r), nomeWa: perfil.nome || '', foto: perfil.foto || '',
+        negocio: this._negocioDaRota(r), etapa: palpite.etapa || '', etapaNome: ETAPAS[palpite.etapa] || '',
+        qualidade: palpite.qualidade || '',
         modo: this.store.data.paused.includes(chatId) ? 'pausada' : a === true ? 'auto' : a === false ? 'aprovar' : 'padrao',
         ultima: Math.max(c.lastIn || 0, c.lastOut || 0), leadPorUltimo: (c.lastIn || 0) > (c.lastOut || 0),
         followups: c.followups || 0, encerrado: Boolean(c.encerrado), visita: c.visita || '' };
     }).sort((x, y) => y.ultima - x.ultima);
     const negocios = Object.entries(config.NEGOCIOS).map(([k, n]) => ({ k, nome: `${n.emoji} ${n.nome}`, modo: this._modo(k) }));
-    return { pend, conversas, negocios, atividade: this.atividade.slice(0, 40), maxFollowup: config.FOLLOWUP_MAX_DIAS };
+    return { pend, conversas, classificadas: rotas.length - conversas.length, negocios, atividade: this.atividade.slice(0, 40),
+      maxFollowup: config.FOLLOWUP_MAX_DIAS };
   }
 
   /** Visão do funil: todas as conversas agrupadas pela etapa em que o cartão está no Trello. */
   async painelFunil() {
-    const NOMES = { novo: 'Novo lead', conversa: 'Em conversa', qualificado: 'Qualificado', visita: 'Visita', proposta: 'Proposta',
-      fechado: 'Fechado', perdido: 'Perdido' };
     const negocios = [];
     for (const [k, n] of Object.entries(config.NEGOCIOS)) {
       const crm = this.crms[k];
       const cards = crm.quadro ? await crm.quadro() : [];
-      negocios.push({ k, nome: `${n.emoji} ${n.nome}`, etapas: Object.keys(n.lists).map((e) => ({ k: e, nome: NOMES[e] || e })),
+      negocios.push({ k, nome: `${n.emoji} ${n.nome}`, etapas: Object.keys(n.lists).map((e) => ({ k: e, nome: ETAPAS[e] || e })),
         cards: cards.map((c) => {
           const telefone = ((c.nome.split('–').pop() || '').match(/\d{8,}/) || [''])[0];
           const chatId = this.store.data.chatOfKey[telefone] || '';
           const conv = this.store.data.conv[chatId] || {};
           const a = this.store.data.autoConv[chatId];
           const fixo = this.store.data.manual[c.cardId] || {};
-          return { ...c, nome: c.nome.split('–')[0].trim(), telefone, chatId, negocio: k === 'mml' && c.frente === 'solar' ? 'solar' : k,
+          const perfil = chatId ? this._perfil(chatId) : {};
+          return { ...c, nome: c.nome.split('–')[0].trim(), telefone, chatId, nomeWa: perfil.nome || '', foto: perfil.foto || '', negocio: k === 'mml' && c.frente === 'solar' ? 'solar' : k,
             modo: !chatId ? '' : this.store.data.paused.includes(chatId) ? 'pausada' : a === true ? 'auto' : a === false ? 'aprovar' : 'padrao',
             etapaFixa: Boolean(fixo.etapa), qualidadeFixa: Boolean(fixo.qualidade), visita: conv.visita || '',
             followups: conv.followups || 0, encerrado: Boolean(conv.encerrado) };
@@ -167,6 +186,7 @@ class Agent {
     delete this.store.data.route[chatId];
     delete this.store.data.conv[chatId];
     delete this.store.data.autoConv[chatId];
+    delete this.store.data.confirmadas[chatId];
     this.store.data.paused = this.store.data.paused.filter((x) => x !== chatId);
     if (!this.store.data.ignored.includes(chatId)) this.store.data.ignored.push(chatId);
     this.store.save();
@@ -200,6 +220,7 @@ class Agent {
       } else { delete fixo.etapa; feito.push('etapa automática'); }
     }
     this.store.save();
+    if (chatId) { this.store.data.confirmadas[chatId] = this.clock(); this.store.save(); } // classificada por você: sai da tela inicial
     if (feito.length) await crm.comment(card.cardId, `🏷️ Reclassificado pelo Mannuel no painel (${now()}): ${feito.join(', ')}`);
 
     const atual = d.k === 'mml' && card.frente === 'solar' ? 'solar' : d.k;
@@ -239,6 +260,15 @@ class Agent {
   /** Ações vindas do painel. Devolve { ok, erro? }. */
   async painelAcao(acao, d = {}) {
     if (acao === 'reclassificar') return this._reclassificar(d);
+    if (acao === 'confirmar') return this._confirmar(d);
+    if (acao === 'confirmar-todas') { // confirma todas as conversas da tela inicial com a classificação provável
+      let n = 0;
+      for (const [chatId, r] of Object.entries(this.store.data.route)) {
+        if (r.key && !this.store.data.confirmadas[chatId]) { this.store.data.confirmadas[chatId] = this.clock(); n++; }
+      }
+      this.store.save();
+      return { ok: true, n };
+    }
     if (acao === 'assumir') { // botão "Assumir um lead": número ou nome + negócio
       const rota = rotaDoTexto(d.negocio);
       const q = String(d.query || '').trim();
@@ -347,6 +377,78 @@ class Agent {
   }
 
   // ---------------------------------------------------------- estado da conversa (follow-up/limites)
+  /** Negócio no formato do painel: imovel, mml (Engenharia) ou solar. */
+  _negocioDaRota(r) { return r.negocio === 'mml' && r.frente === 'solar' ? 'solar' : r.negocio; }
+
+  /** Tag clicada na tela inicial: confirma a classificação; se for outro negócio, muda antes de confirmar. */
+  async _confirmar(d) {
+    const rota = this.store.data.route[d.chatId];
+    if (!rota || !rota.key) return { ok: false, erro: 'Conversa não encontrada.' };
+    if (d.negocio && d.negocio !== this._negocioDaRota(rota)) {
+      if (!rotaDoTexto(d.negocio)) return { ok: false, erro: 'Negócio inválido.' };
+      const card = await this.crms[rota.negocio].findLead(rota.key);
+      if (!card) return { ok: false, erro: 'Não achei o cartão deste lead no Trello.' };
+      const r = await this._reclassificar({ k: rota.negocio, cardId: card.id, negocio: d.negocio });
+      if (!r.ok) return r;
+    }
+    this.store.data.confirmadas[d.chatId] = this.clock();
+    this.store.save();
+    return { ok: true };
+  }
+
+  /**
+   * Nome e foto do WhatsApp da conversa, para o painel. Devolve o que já tem e, se estiver velho, busca em segundo
+   * plano, um de cada vez. A foto fica em dados/fotos e o painel a serve em /api/foto/<código>.
+   */
+  _perfil(chatId) {
+    if (!chatId || !this.wa.perfil) return {};
+    let p = this.perfis.get(chatId);
+    if (!p) { // depois de reiniciar: mostra a foto que já estava guardada enquanto busca de novo
+      const arq = this._arquivoFoto(chatId);
+      p = { nome: '', foto: fs.existsSync(arq.caminho) ? `/api/foto/${arq.nome}` : '', ts: 0 };
+      this.perfis.set(chatId, p);
+    }
+    if (!p.buscando && this.clock() - p.ts > PERFIL_VALIDADE) {
+      p.buscando = true;
+      this.filaPerfis = this.filaPerfis.then(() => this._buscarPerfil(chatId));
+    }
+    return p;
+  }
+
+  _arquivoFoto(chatId) {
+    const nome = crypto.createHash('sha1').update(chatId).digest('hex');
+    return { nome, caminho: path.join(this.fotosDir, `${nome}.jpg`) };
+  }
+
+  async _buscarPerfil(chatId) {
+    const p = this.perfis.get(chatId);
+    try {
+      const r = await this.wa.perfil(chatId);
+      if (!r) return; // o WhatsApp ainda não conectou: tenta de novo na próxima atualização do painel
+      p.ts = this.clock();
+      if (r.nome) p.nome = r.nome;
+      if (!r.foto) { p.foto = ''; return; } // sem foto ou foto escondida pela privacidade do contato
+      const foto = await this._guardarFoto(chatId, r.foto);
+      if (foto) p.foto = foto;
+    } catch (e) {
+      p.ts = this.clock();
+      this.log.error('Não consegui buscar a foto do WhatsApp', e.message);
+    } finally { p.buscando = false; }
+  }
+
+  /** Baixa a foto do WhatsApp e guarda em dados/fotos. Devolve o endereço dela no painel, ou '' se não deu. */
+  async _guardarFoto(chatId, url) {
+    if (!/^https:\/\//.test(url)) return '';
+    const resp = await this.baixar(url);
+    if (!resp.ok || !/^image\//.test(resp.headers.get('content-type') || '')) return '';
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (!buf.length || buf.length > 2e6) return '';
+    const arq = this._arquivoFoto(chatId);
+    fs.mkdirSync(this.fotosDir, { recursive: true });
+    fs.writeFileSync(arq.caminho, buf);
+    return `/api/foto/${arq.nome}?v=${this.clock()}`;
+  }
+
   _conv(chatId) {
     this.store.data.conv[chatId] ||= { lastIn: 0, lastOut: 0, outs: [], followups: 0, lastFollowupAt: 0, encerrado: false };
     return this.store.data.conv[chatId];
@@ -524,6 +626,7 @@ class Agent {
   async _present(card, lead, rota, draft, lastText, opts = {}) {
     const crm = this.crms[rota.negocio];
     await this._updateCard(crm, card, draft);
+    this._conv(lead.chatId).palpite = { etapa: draft.etapa || '', qualidade: (draft.qualidade && draft.qualidade.classe) || '' };
 
     const qCodes = [];
     for (const q of draft.perguntas) {
@@ -774,6 +877,7 @@ class Agent {
     this.store.data.paused = this.store.data.paused.filter((x) => x !== c.chatId);
     for (const i of this.store.openFor(c.chatId, 'ignored')) this.store.close(i.code, 'restored');
     this.store.data.route[c.chatId] = { ...rota, key: c.key, name: c.name };
+    this.store.data.confirmadas[c.chatId] = this.clock(); // você escolheu o negócio: já está classificada
     this.store.save();
 
     const crm = this.crms[rota.negocio];

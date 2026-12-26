@@ -40,8 +40,12 @@ As sessões na nuvem não alcançam os PCs, então nada foi lido nem alterado di
    - os testes não leem o `config.env` de verdade, e os dados que pareciam reais (um lead e os valores do imóvel) viraram valores fictícios;
    - o `ATUALIZAR.bat` usa `git pull`, roda os testes e, se algum falhar, volta para a versão anterior. Se tudo passar, o agente reinicia sozinho;
    - o `TRAZER-DA-PASTA-ANTIGA.bat` copia da pasta antiga o `config.env`, os `dados` (com a sessão do WhatsApp) e as orientações, sem alterar a pasta antiga;
-   - o projeto tem 69 testes: os 61 do agente antigo e 8 do script de troca de pasta.
-2. **Repositório público.** O código que foi para o repositório não tem IDs, chaves, números nem dados de clientes.
+   - na versão 1.1.0 o projeto tinha 69 testes: os 61 do agente antigo e 8 do script de troca de pasta. A versão 1.2.0 tem 72.
+2. **Painel (versão 1.2.0, pedido de 26/12/2026).** A tela inicial lista só as conversas cuja classificação o usuário
+   ainda não confirmou. Cada conversa mostra a foto e o nome do WhatsApp e, em tags, os palpites do agente: negócio,
+   etapa e qualidade. Pela decisão do usuário, a conversa sai da tela inicial quando ele confirma clicando numa tag
+   de negócio. Salvar em Reclassificar e assumir o lead também confirmam. As aprovações continuam na tela inicial.
+3. **Repositório público.** O código que foi para o repositório não tem IDs, chaves, números nem dados de clientes.
    Ele ainda traz o primeiro nome do dono e a descrição dos negócios nos textos que o agente usa para responder.
    Tornar o repositório privado continua sendo uma decisão do usuário.
 

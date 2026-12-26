@@ -22,6 +22,13 @@ function iniciarPainel(agent, { porta, log }) {
       }
       if (req.method === 'GET' && req.url === '/api/estado') return json(res, 200, agent.painelEstado());
       if (req.method === 'GET' && req.url === '/api/funil') return json(res, 200, await agent.painelFunil());
+      const foto = req.method === 'GET' && req.url.match(/^\/api\/foto\/([0-9a-f]{40})(?:\?|$)/); // foto do WhatsApp (dados/fotos)
+      if (foto) {
+        const arq = path.join(agent.fotosDir, `${foto[1]}.jpg`);
+        if (!fs.existsSync(arq)) return json(res, 404, { ok: false });
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+        return res.end(fs.readFileSync(arq));
+      }
 
       if (req.method === 'POST' && req.url.startsWith('/api/')) {
         if (req.headers['x-painel'] !== '1') return json(res, 403, { ok: false }); // bloqueia páginas de terceiros

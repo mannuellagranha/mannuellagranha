@@ -34,7 +34,7 @@
   button.mais:hover { background:var(--bg); color:var(--ink); }
   textarea:focus, select:focus, input:focus, button:focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
   main { padding:22px; max-width:1300px; margin:0 auto; }
-  #vAprov { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr); gap:22px; }
+  #vAprov { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(320px,1fr); gap:22px; }
   @media (max-width: 900px) { #vAprov { grid-template-columns:1fr; } }
   h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 10px; font-weight:650; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-bottom:12px; }
@@ -49,11 +49,28 @@
   .acts { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
   .erro { color:var(--bad); font-size:13px; }
   .vazio { color:var(--mut); padding:22px 0; text-align:center; font-size:14px; }
-  .conv { display:grid; grid-template-columns:1fr auto auto; gap:2px 8px; padding:10px 0; border-bottom:1px solid var(--line); align-items:center; }
+  .conv { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:5px 10px; padding:11px 0; border-bottom:1px solid var(--line); align-items:center; }
   .conv:last-child { border-bottom:0; }
-  .conv small { color:var(--mut); grid-column:1; }
-  .conv select { grid-row:1 / span 2; grid-column:2; max-width:190px; }
-  .conv .mais { grid-row:1 / span 2; grid-column:3; }
+  .conv .av { grid-row:1 / span 3; grid-column:1; align-self:start; }
+  .conv .quem { grid-column:2; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .conv .mais { grid-column:3; }
+  .conv .tags, .conv .rodape { grid-column:2 / -1; }
+  .conv .rodape { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; justify-content:space-between; }
+  .conv small { color:var(--mut); }
+  .conv select { width:200px; max-width:100%; font-size:13px; padding:4px 6px; }
+  /* foto do WhatsApp (ou a inicial do nome, quando não há foto) */
+  .av { width:40px; height:40px; border-radius:50%; object-fit:cover; flex:none; display:inline-flex; align-items:center;
+        justify-content:center; background:var(--okbg); color:var(--ok); font-weight:650; font-size:15px; }
+  .av.p { width:28px; height:28px; font-size:12px; }
+  /* classificações prováveis, em tags */
+  .tags { display:flex; gap:5px; flex-wrap:wrap; align-items:center; }
+  button.tg { font-size:12px; line-height:1.5; padding:0 9px; border-radius:20px; border:1px dashed var(--line); background:none; color:var(--mut); }
+  button.tg:hover { border-color:var(--acc); color:var(--acc); }
+  button.tg.prov { border:1px solid var(--acc); background:var(--okbg); color:var(--ok); font-weight:600; }
+  button.tg:disabled { opacity:.5; cursor:wait; }
+  .pill.info { background:var(--bg); color:var(--mut); box-shadow:inset 0 0 0 1px var(--line); }
+  .ctop { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+  button.mini { font-size:12px; padding:3px 9px; white-space:nowrap; }
   .log { font-size:13px; color:var(--mut); white-space:pre-wrap; overflow-wrap:anywhere; padding:7px 0; border-bottom:1px solid var(--line); }
   .log:last-child { border-bottom:0; }
   .log b { color:var(--ink); font-weight:600; margin-right:6px; }
@@ -100,7 +117,11 @@
       <div id="pend"></div>
     </section>
     <aside>
-      <div class="card"><h2>Conversas</h2><div id="conv"></div></div>
+      <div class="card">
+        <div class="ctop"><h2>Conversas para classificar <span id="nConv"></span></h2><button class="mini" id="confTodas" hidden>Confirmar todas</button></div>
+        <div class="erro" id="cErro"></div>
+        <div id="conv"></div>
+      </div>
       <div class="card"><h2>Atividade recente</h2><div id="log"></div></div>
     </aside>
   </div>
@@ -163,6 +184,14 @@ const quando = (ts) => {
 };
 const hora = (ts) => new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 const recarregar = () => { ultimo = ''; ultFunil = ''; atualizar(); carregarFunil(); };
+function avatar(foto, nome, cls) {
+  const c = 'av' + (cls ? ' ' + cls : '');
+  const inicial = () => { const s = el('span', c, (Array.from((nome || '').trim())[0] || '?').toUpperCase()); s.setAttribute('aria-hidden', 'true'); return s; };
+  if (!foto) return inicial();
+  const i = el('img', c); i.alt = ''; i.loading = 'lazy'; i.src = foto; i.onerror = () => i.replaceWith(inicial());
+  return i;
+}
+const fone = (t) => { const d = String(t || '').replace(/\D/g, ''); const m = d.match(/^55(\d{2})(\d{4,5})(\d{4})$/); return m ? `(${m[1]}) ${m[2]}-${m[3]}` : d; };
 
 /* ---------- reclassificar ---------- */
 let rec = null;
@@ -198,6 +227,7 @@ $('rOk').onclick = async () => {
   let r = { ok: true };
   if ('etapa' in d || 'qualidade' in d || d.negocio) r = await api('reclassificar', d);
   if (r.ok && c.chatId && $('rModo').value !== c.modo && !d.negocio) r = await api('conversa', { chatId: c.chatId, modo: $('rModo').value });
+  if (r.ok && c.chatId && d.negocio !== 'nao') await api('confirmar', { chatId: c.chatId }); // classificada por você: vai para o Funil
   $('rOk').disabled = false;
   if (!r.ok) { $('rErro').textContent = r.erro || 'Não deu certo.'; return; }
   $('dRec').close(); recarregar();
@@ -222,7 +252,8 @@ $('aQ').onkeydown = (e) => { if (e.key === 'Enter') assumir($('aQ').value); };
 function cartao(p, max) {
   const c = el('div', 'card');
   const top = el('div', 'top');
-  top.append(el('span', 'nome', p.nome), el('span', 'tag', p.tag));
+  top.append(avatar(p.foto, p.nomeWa || p.nome, 'p'), el('span', 'nome', p.nomeWa || p.nome), el('span', 'tag', p.tag));
+  if (p.nomeWa && p.nomeWa !== p.nome) top.lastChild.previousSibling.title = 'No Trello: ' + p.nome;
   if (p.kind === 'question') top.append(el('span', 'pill', 'dúvida do agente'));
   if (p.followup) top.append(el('span', 'pill', `retomada ${p.followup}/${max}`));
   if (p.auto) top.append(el('span', 'pill auto', 'envio automático em instantes'));
@@ -258,6 +289,20 @@ const seletorModo = (c) => {
   s.value = c.modo; s.onchange = async () => { await api('conversa', { chatId: c.chatId, modo: s.value }); recarregar(); };
   return s;
 };
+const NEGOCIOS_TAG = [['imovel', '🏠 Imóvel'], ['mml', '⚡ MML Engenharia'], ['solar', '⚡ MML Solar']];
+const rotulo = (k) => (NEGOCIOS_TAG.find((x) => x[0] === k) || [k, k])[1];
+async function confirmar(c, k, b) {
+  if (k !== c.negocio && !confirm(`Mudar ${c.nomeWa || c.nome} de ${rotulo(c.negocio)} para ${rotulo(k)} e confirmar? O cartão no Trello acompanha a mudança.`)) return;
+  b.disabled = true; $('cErro').textContent = '';
+  const r = await api('confirmar', { chatId: c.chatId, negocio: k });
+  if (!r.ok) { b.disabled = false; $('cErro').textContent = r.erro || 'Não deu certo.'; return; }
+  recarregar();
+}
+$('confTodas').onclick = async () => {
+  const n = document.querySelectorAll('#conv .conv').length;
+  if (!confirm(`Confirmar as ${n} conversas com a classificação provável? Elas saem desta lista e ficam no Funil.`)) return;
+  $('confTodas').disabled = true; await api('confirmar-todas'); $('confTodas').disabled = false; recarregar();
+};
 function desenhar(e) {
   const pend = e.pend.slice().sort((a, b) => b.ts - a.ts);
   $('pend').replaceChildren(...(pend.length ? pend.map((p) => cartao(p, e.maxFollowup)) : [el('div', 'vazio', 'Nada aguardando. O agente está cuidando das conversas.')]));
@@ -273,14 +318,31 @@ function desenhar(e) {
     s.value = n.modo; s.onchange = async () => { await api('negocio', { k: n.k, modo: s.value }); recarregar(); };
     w.append(s); return w;
   }));
+  $('nConv').textContent = e.conversas.length ? `(${e.conversas.length})` : '';
+  $('confTodas').hidden = e.conversas.length < 2;
   $('conv').replaceChildren(...(e.conversas.length ? e.conversas.map((c) => {
     const d = el('div', 'conv');
-    const st = [c.tag, c.leadPorUltimo ? 'lead falou por último' : 'aguardando o lead', quando(c.ultima)];
+    const nome = c.nomeWa || c.nome;
+    const quem = el('div', 'quem'); quem.append(el('span', 'nome', nome), el('span', 'tag', '  ' + fone(c.telefone)));
+    if (c.nomeWa && c.nome !== c.nomeWa && c.nome !== c.telefone) quem.title = 'No Trello: ' + c.nome;
+    const tags = el('div', 'tags');
+    NEGOCIOS_TAG.slice().sort((a, b) => (b[0] === c.negocio) - (a[0] === c.negocio)).forEach(([k, t]) => {
+      const prov = k === c.negocio;
+      const b = el('button', 'tg' + (prov ? ' prov' : ''), prov ? t + ' ✓' : t);
+      b.title = prov ? 'Classificação provável. Clique para confirmar: a conversa sai desta lista e fica no Funil.'
+        : `Não é ${rotulo(c.negocio)}? Clique para mudar para ${t} e confirmar.`;
+      b.onclick = () => confirmar(c, k, b);
+      tags.append(b);
+    });
+    if (c.etapaNome) tags.append(el('span', 'pill info', c.etapaNome));
+    if (c.qualidade) tags.append(el('span', 'pill q' + c.qualidade, 'Qualidade ' + c.qualidade));
+    const st = [c.leadPorUltimo ? 'lead falou por último' : 'aguardando o lead', quando(c.ultima)];
     if (c.visita) st.push('visita: ' + c.visita);
     if (c.encerrado) st.push('retomadas encerradas'); else if (c.followups) st.push(`retomada ${c.followups}/${e.maxFollowup}`);
-    d.append(el('span', 'nome', c.nome), seletorModo(c), botaoMais({ telefone: c.telefone }), el('small', '', st.join(' · ')));
+    const rodape = el('div', 'rodape'); rodape.append(el('small', '', st.join(' · ')), seletorModo(c));
+    d.append(avatar(c.foto, nome), quem, botaoMais({ telefone: c.telefone }), tags, rodape);
     return d;
-  }) : [el('div', 'vazio', 'Nenhuma conversa de lead ainda.')]));
+  }) : [el('div', 'vazio', 'Nenhuma conversa para classificar.' + (e.classificadas ? ` As ${e.classificadas} já classificadas estão no Funil.` : ''))]));
   $('log').replaceChildren(...(e.atividade.length ? e.atividade.map((a) => { const d = el('div', 'log'); d.append(el('b', '', hora(a.ts)), document.createTextNode(a.text.replace(/```/g, ''))); return d; })
     : [el('div', 'vazio', 'Sem atividade desde que o agente foi ligado.')]));
 }
@@ -296,7 +358,9 @@ function desenharFunil() {
     const col = el('div', 'col'); const h = el('h3'); h.append(el('span', '', et.nome), el('span', '', String(cards.length))); col.append(h);
     cards.forEach((c) => {
       const f = el('div', 'fc'); const top = el('div', 'top');
-      top.append(el('span', 'nome', c.nome || c.telefone), botaoMais({ cardId: c.cardId }));
+      const nome = c.nomeWa || c.nome || c.telefone;
+      top.append(avatar(c.foto, nome, 'p'), el('span', 'nome', nome), botaoMais({ cardId: c.cardId }));
+      if (c.nomeWa && c.nome && c.nomeWa !== c.nome) top.children[1].title = 'No Trello: ' + c.nome;
       const pills = el('div', 'pills');
       if (c.qualidade) pills.append(el('span', 'pill q' + c.qualidade, 'Qualidade ' + c.qualidade + (c.qualidadeFixa ? ' 🔒' : '')));
       if (n.k === 'mml') pills.append(el('span', 'pill auto', c.frente === 'solar' ? 'Solar' : 'Engenharia'));
@@ -305,7 +369,7 @@ function desenharFunil() {
       if (c.modo === 'aprovar') pills.append(el('span', 'pill', 'sempre perguntar'));
       if (c.visita) pills.append(el('span', 'pill auto', '📅 ' + c.visita));
       if (c.etapaFixa) pills.append(el('span', 'pill', 'etapa 🔒'));
-      f.append(top, el('small', '', `${c.telefone} · ${quando(c.ultima)}`), pills);
+      f.append(top, el('small', '', `${fone(c.telefone)} · ${quando(c.ultima)}`), pills);
       col.append(f);
     });
     if (!cards.length) col.append(el('div', 'vazio', '—'));
@@ -343,7 +407,7 @@ async function atualizar() {
   try {
     const e = await (await fetch('/api/estado')).json();
     $('off').style.display = 'none';
-    const chave = JSON.stringify([e.pend, e.conversas.map((c) => [c.chatId, c.modo, c.followups, c.encerrado, c.leadPorUltimo, c.visita]), e.negocios, e.atividade.length && e.atividade[0].ts]);
+    const chave = JSON.stringify([e.pend, e.conversas.map((c) => ({ ...c, ultima: 0 })), e.classificadas, e.negocios, e.atividade.length && e.atividade[0].ts]);
     const editando = (document.activeElement && ['TEXTAREA', 'SELECT', 'INPUT'].includes(document.activeElement.tagName)) || document.querySelector('dialog[open]');
     if (chave !== ultimo && !editando) { ultimo = chave; desenhar(e); }
   } catch { $('off').style.display = 'block'; }

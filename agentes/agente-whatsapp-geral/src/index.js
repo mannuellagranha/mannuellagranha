@@ -129,6 +129,13 @@ wa.findChats = async (query) => {
     && c.id._serialized !== ownerChatId && (c.name || '').toLowerCase().includes(q)).slice(0, 8);
   return Promise.all(hits.map(async (c) => ({ chatId: c.id._serialized, key: await resolvePhone(c.id._serialized), name: c.name })));
 };
+// nome e foto do WhatsApp da conversa, para o painel (null enquanto o WhatsApp não conectou)
+wa.perfil = async (chatId) => {
+  if (!pronto) return null;
+  const contato = await client.getContactById(chatId).catch(() => null);
+  const foto = await client.getProfilePicUrl(chatId).catch(() => undefined);
+  return { nome: (contato && (contato.pushname || contato.verifiedName)) || '', foto: foto || '' };
+};
 wa.fetchHistory = async (chatId, limit = 20) => {
   const chat = await client.getChatById(chatId);
   const msgs = await chat.fetchMessages({ limit });
