@@ -5,6 +5,9 @@
 // Só copia: nunca apaga nem altera a pasta antiga, e não sobrescreve nada que já exista nesta pasta.
 // Mostra só os NOMES das chaves que trouxe, nunca os valores.
 //
+// --outro-computador: a origem é a cópia da pasta do agente que rodava em outro computador. A sessão do WhatsApp não
+// vem (cada computador lê o seu QR code), e o CHROME_PATH que não existe aqui é esvaziado.
+//
 // Uso: node scripts/trazer-da-pasta-antiga.js "E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp"
 'use strict';
 
@@ -74,14 +77,20 @@ function portaEmUso(porta) {
   });
 }
 
-async function trazer({ antiga, nova, verificarPorta = true }) {
+async function trazer({ antiga, nova, verificarPorta = true, outroComputador = false }) {
   antiga = path.resolve(antiga);
   nova = path.resolve(nova);
   const rel = { copiados: [], mantidos: [], chaves: [] };
   if (antiga === nova) throw new Error('A pasta antiga e a nova são a mesma.');
   const configAntigoJs = path.join(antiga, 'src', 'config.js');
   if (!fs.existsSync(configAntigoJs)) throw new Error(`Não achei o agente antigo em ${antiga} (falta src\\config.js).`);
-  if (fs.existsSync(path.join(nova, 'dados', 'sessao'))) {
+  if (outroComputador) {
+    if (!fs.existsSync(path.join(antiga, 'config.env'))) throw new Error(`Falta o config.env em ${antiga}. Copie a pasta de novo, inteira.`);
+    if (!fs.existsSync(path.join(antiga, 'dados', 'estado.json'))) throw new Error(`Falta dados\\estado.json em ${antiga}. Copie a pasta de novo, inteira.`);
+    if (['estado.json', 'observador.json'].some((f) => fs.existsSync(path.join(nova, 'dados', f)))) {
+      throw new Error('Esta pasta já tem dados do agente (dados\\estado.json ou observador.json). Para não misturar, nada foi copiado.');
+    }
+  } else if (fs.existsSync(path.join(nova, 'dados', 'sessao'))) {
     throw new Error('Esta pasta já tem dados\\sessao. Para não misturar duas sessões do WhatsApp, nada foi copiado.');
   }
 
@@ -96,7 +105,11 @@ async function trazer({ antiga, nova, verificarPorta = true }) {
 
   // 1. config.env
   const envNovo = path.join(nova, 'config.env');
-  if (fs.existsSync(envNovo)) rel.mantidos.push('config.env');
+  // config.env criado pelo INICIAR.bat e nunca preenchido é igual ao exemplo: vale o do outro computador
+  const exemplo = path.join(nova, 'config.exemplo.env');
+  const soExemplo = outroComputador && fs.existsSync(envNovo) && fs.existsSync(exemplo)
+    && fs.readFileSync(envNovo, 'utf8') === fs.readFileSync(exemplo, 'utf8');
+  if (fs.existsSync(envNovo) && !soExemplo) rel.mantidos.push('config.env');
   else if (textoEnvAntigo) { fs.copyFileSync(envAntigo, envNovo); rel.copiados.push('config.env'); }
 
   // 2. completa o config.env com o que o agente antigo usava de fato: o valor do config.env antigo ou,
@@ -108,6 +121,11 @@ async function trazer({ antiga, nova, verificarPorta = true }) {
     const { texto, trazidas } = completarConfig(fs.readFileSync(envNovo, 'utf8'), efetivo);
     if (trazidas.length) fs.writeFileSync(envNovo, texto);
     rel.chaves = trazidas;
+    const chrome = valorNoEnv(texto, 'CHROME_PATH');
+    if (outroComputador && chrome && !fs.existsSync(chrome)) {
+      fs.writeFileSync(envNovo, texto.replace(/^([ \t]*CHROME_PATH[ \t]*=)[^\r\n]*/gm, '$1'));
+      rel.chromeEsvaziado = true;
+    }
   }
 
   // 3. dados/ e 4. orientações (cópia sem sobrescrever)
@@ -115,22 +133,34 @@ async function trazer({ antiga, nova, verificarPorta = true }) {
   for (const [de, para] of pares) {
     const origem = path.join(antiga, de);
     if (!fs.existsSync(origem)) continue;
-    fs.cpSync(origem, path.join(nova, para), { recursive: true, force: false, errorOnExist: false });
+    const sessao = path.join(antiga, 'dados', 'sessao');
+    fs.cpSync(origem, path.join(nova, para), { recursive: true, force: false, errorOnExist: false,
+      filter: (arquivo) => !(outroComputador && path.resolve(arquivo) === sessao) });
     rel.copiados.push(de);
   }
   return rel;
 }
 
 async function main() {
-  const antiga = process.argv[2] || PASTA_ANTIGA_PADRAO;
+  const outroComputador = process.argv.includes('--outro-computador');
+  const antiga = process.argv.slice(2).find((a) => !a.startsWith('--')) || PASTA_ANTIGA_PADRAO;
   const nova = path.join(__dirname, '..');
   console.log(`Pasta antiga: ${antiga}`);
   console.log(`Pasta nova:   ${path.resolve(nova)}`);
-  const rel = await trazer({ antiga, nova });
+  const rel = await trazer({ antiga, nova, outroComputador });
   console.log(`[OK] Copiado: ${rel.copiados.join(', ') || 'nada'}`);
   if (rel.mantidos.length) console.log(`Já existia aqui e foi mantido: ${rel.mantidos.join(', ')}`);
   console.log(`Chaves completadas no config.env: ${rel.chaves.join(', ') || 'nenhuma (já estavam preenchidas)'}`);
-  console.log('A pasta antiga não foi alterada. Agora rode o INICIAR.bat desta pasta.');
+  if (outroComputador) {
+    const ultima = fs.statSync(path.join(antiga, 'dados', 'estado.json')).mtime;
+    console.log('A sessão do WhatsApp NÃO foi copiada: o INICIAR.bat vai mostrar um QR code novo.');
+    if (rel.chromeEsvaziado) console.log('CHROME_PATH apontava para um Chrome que não existe aqui e foi esvaziado.');
+    console.log(`Última gravação do agente nesta cópia: ${ultima.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}.`);
+    console.log('Se o agente rodou no outro computador depois disso, a cópia está desatualizada.');
+    require('../src/config').validate(); // confere se falta alguma chave (mostra só os nomes)
+    console.log('[OK] O config.env está completo.');
+  }
+  console.log('A pasta de origem não foi alterada. Agora rode o INICIAR.bat desta pasta.');
 }
 
 if (require.main === module) {

@@ -2,12 +2,14 @@
 
 Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computador**.
 
-- **PC atual:** onde o agente antigo roda hoje.
-- **Notebook:** onde o agente novo vai ficar.
+- **PC atual:** onde o AGENTE WHATSAPP GERAL roda hoje, em `E:\IA\Claude\mannuellagranha\agentes\agente-whatsapp-geral`.
+- **Notebook:** onde ele vai ficar, em `C:\Agente\agentes\agente-whatsapp-geral`.
+- **Pasta de migração:** a cópia trazida do PC, em `C:\AGENTE WPP GERAL MIGRAR\agente-whatsapp-geral`. Serve só de origem
+  dos dados. **Não abra o INICIAR.bat dela:** ela tem a sessão do WhatsApp do PC.
 - **Nunca deixe os dois agentes ligados ao mesmo tempo.** O lead receberia respostas em dobro.
 - O Agente de documentos não entra aqui. Não mexa nele.
 
-## Parte 1. Preparar o notebook (o agente antigo continua rodando)
+## Parte 1. Preparar o notebook (o agente do PC continua rodando)
 
 1. Atualize o Windows. Mantenha uma senha na conta, mesmo que o notebook não vá pedi-la ao ligar: o login automático
    usa essa senha. Se houver a opção, ative a criptografia do disco: o notebook vai guardar conversas de clientes e as
@@ -41,26 +43,20 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
 
 ## Parte 2. Mudar o agente de lugar (escolha uma hora calma)
 
-1. **No PC atual, feche o agente antigo:** na janela dele, `Ctrl+C`, digite `S`, Enter, e feche a janela.
-2. **No PC atual, impeça que ele volte sozinho:** em `Win+R` → `shell:startup`, apague o atalho do agente antigo, se existir.
-3. **No PC atual, copie os dados para um pendrive** (troque `F:` pela letra dele). A sessão do WhatsApp não vai junto:
-   ```
-   robocopy "E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp" "F:\agente-antigo" /E /XD node_modules sessao
-   ```
-   A pasta original fica intacta e serve de backup.
-4. **No notebook, rode** (troque `F:` pela letra do pendrive):
-   ```
-   cd /d C:\Agente\agentes\agente-whatsapp-geral
-   ```
-   ```
-   TRAZER-DA-PASTA-ANTIGA.bat "F:\agente-antigo"
-   ```
-   O esperado é `[OK] Copiado: config.env, dados`. O aviso para fechar o agente antigo já foi cumprido no passo 1.
-5. **No notebook, abra o `INICIAR.bat`** e leia o QR code com o celular: WhatsApp → Aparelhos conectados → Conectar um
-   aparelho. Espere aparecer `Conectado como ...`.
-6. No celular, em Aparelhos conectados, remova a entrada do agente **antigo**. Na dúvida sobre qual é, não remova: a
+1. **No PC atual, feche o agente:** na janela dele, `Ctrl+C`, digite `S`, Enter, e feche a janela.
+2. **No PC atual, impeça que ele volte sozinho:** em `Win+R` → `shell:startup`, apague os atalhos do agente geral e do
+   agente antigo, se existirem. Não mexa no atalho do Agente de documentos.
+3. **Copie a pasta do PC para o notebook, depois de fechar o agente.** Se copiou antes de fechar, copie de novo: o que
+   o agente gravou depois da cópia não veio. O destino é `C:\AGENTE WPP GERAL MIGRAR\agente-whatsapp-geral`.
+4. **No notebook**, na pasta `C:\Agente\agentes\agente-whatsapp-geral`, dê dois cliques no `TRAZER-PARA-O-NOTEBOOK.bat`.
+   O esperado é `[OK] Copiado: config.env, dados` e `[OK] O config.env está completo.` Confira também se a data da
+   "última gravação" é de quando você fechou o agente no PC.
+5. **No notebook, abra o `INICIAR.bat`** de `C:\Agente\agentes\agente-whatsapp-geral` e leia o QR code com o celular:
+   WhatsApp → Aparelhos conectados → Conectar um aparelho. Espere aparecer `Conectado como ...`.
+6. No celular, em Aparelhos conectados, remova a entrada do agente **do PC**. Na dúvida sobre qual é, não remova: a
    outra pode ser a do Agente de documentos.
-7. Quando tudo funcionar, apague a pasta do pendrive. Ela contém as suas chaves.
+7. Quando tudo estiver funcionando, apague `C:\AGENTE WPP GERAL MIGRAR` e a cópia do pendrive, se usou um. Elas têm as
+   suas chaves e a sessão do WhatsApp do PC. A pasta do PC atual fica como backup.
 
 ## Parte 3. Celular e início automático
 
@@ -81,4 +77,4 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
 ## Voltar atrás
 
 Feche o agente no notebook (`Ctrl+C`, `S`), tire o atalho dele de `shell:startup` e só então abra o `INICIAR.bat`
-antigo no PC atual. Se você removeu o aparelho antigo no celular, ele vai pedir o QR code de novo.
+do agente geral no PC atual. Se você removeu o aparelho do PC no celular, ele vai pedir o QR code de novo.

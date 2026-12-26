@@ -39,7 +39,7 @@ Os comandos abaixo vão no **Prompt de Comando**: `Win+R`, digite `cmd` e Enter.
    ```
    npm test
    ```
-   No fim deve aparecer `tests 82`, `pass 82` e `fail 0`.
+   No fim deve aparecer `tests 84`, `pass 84` e `fail 0`.
    - Os testes não leem o `config.env` e não abrem o WhatsApp, então o agente antigo não é afetado.
    - **Se aparecer alguma falha, pare aqui e mande a saída para o Claude.**
    - **Ainda não abra o INICIAR.bat da pasta nova.**

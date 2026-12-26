@@ -116,3 +116,25 @@ test('trazer: para se a porta do painel antigo está em uso (agente antigo abert
   await assert.rejects(trazer({ antiga, nova }), /parece aberto/);
   assert.equal(fs.existsSync(path.join(nova, 'config.env')), false);
 });
+
+test('trazer de outro computador: vem sem a sessão, troca o config.env de exemplo e esvazia o CHROME_PATH que não existe', async (t) => {
+  const { antiga, nova } = pastas(t);
+  fs.appendFileSync(path.join(antiga, 'config.env'), 'CHROME_PATH=/nao/existe/chrome.exe\r\nOBSERVADOR=sim\r\n');
+  for (const f of ['config.env', 'config.exemplo.env']) fs.writeFileSync(path.join(nova, f), 'MODO=exclusivo\nANTHROPIC_API_KEY=\n');
+  fs.mkdirSync(path.join(nova, 'dados', 'sessao'), { recursive: true }); // QR já lido no notebook: a sessão dele fica
+  const antes = retrato(antiga);
+  const rel = await trazer({ antiga, nova, verificarPorta: false, outroComputador: true });
+  const env = valoresDoEnv(fs.readFileSync(path.join(nova, 'config.env'), 'utf8'));
+  assert.deepEqual([env.MODO, env.OBSERVADOR, env.CHROME_PATH, rel.chromeEsvaziado], ['pessoal', 'sim', undefined, true]);
+  assert.equal(fs.readFileSync(path.join(nova, 'dados', 'estado.json'), 'utf8'), '{"antigo":true}');
+  assert.deepEqual(fs.readdirSync(path.join(nova, 'dados', 'sessao')), []);
+  assert.deepEqual(retrato(antiga), antes);
+  await assert.rejects(trazer({ antiga, nova, verificarPorta: false, outroComputador: true }), /já tem dados do agente/);
+});
+
+test('trazer de outro computador: recusa cópia incompleta', async (t) => {
+  const { antiga, nova } = pastas(t);
+  fs.rmSync(path.join(antiga, 'dados', 'estado.json'));
+  await assert.rejects(trazer({ antiga, nova, verificarPorta: false, outroComputador: true }), /Falta dados.estado\.json/);
+  assert.equal(fs.existsSync(path.join(nova, 'config.env')), false);
+});
