@@ -9,8 +9,9 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
 
 ## Parte 1. Preparar o notebook (o agente antigo continua rodando)
 
-1. Atualize o Windows e ponha senha no usuário. Se houver a opção, ative a criptografia do disco: o notebook vai
-   guardar conversas de clientes e as chaves do agente.
+1. Atualize o Windows. Mantenha uma senha na conta, mesmo que o notebook não vá pedi-la ao ligar: o login automático
+   usa essa senha. Se houver a opção, ative a criptografia do disco: o notebook vai guardar conversas de clientes e as
+   chaves do agente.
 2. Instale o Git (https://git-scm.com), o Node.js LTS (https://nodejs.org) e o Tailscale (https://tailscale.com/download).
 3. Abra o Prompt de Comando (`Win+R`, `cmd`) e rode um comando por vez:
    ```
@@ -27,7 +28,15 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
    ```
    No fim deve aparecer `fail 0`. **Se houver falha, pare e mande a saída para o Claude.**
    Não ponha `C:\Agente` dentro do Google Drive ou do OneDrive: a sincronização pode travar arquivos em uso.
-4. Rode o `MANTER-LIGADO.bat` e deixe o notebook na tomada, em lugar ventilado.
+4. Rode o `MANTER-LIGADO.bat` e deixe o notebook na tomada, em lugar ventilado. Ele faz duas coisas:
+   - **Energia:** na tomada, o notebook não suspende, nem com a tampa fechada.
+   - **Ligar sem pedir senha:** abre a página do [Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon),
+     da Microsoft. Baixe, abra o `Autologon64.exe`, digite a senha do Windows (não o PIN) e clique em **Enable**.
+     Reinicie para conferir. Se a senha da conta mudar, repita este passo.
+
+   **O risco:** quem ligar o notebook entra direto no Windows, com o WhatsApp e o painel abertos. A senha fica
+   guardada de forma cifrada, mas um administrador do computador consegue recuperá-la. Deixe o notebook em lugar
+   trancado e use nele uma senha que você não usa em mais nada. Para desfazer: Autologon → **Disable**.
 5. **Ainda não abra o INICIAR.bat.**
 
 ## Parte 2. Mudar o agente de lugar (escolha uma hora calma)
@@ -57,8 +66,9 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
 
 1. Siga o [CELULAR.md](CELULAR.md) no notebook.
 2. Em `Win+R` → `shell:startup`, crie um atalho para `C:\Agente\agentes\agente-whatsapp-geral\INICIAR.bat`.
-3. **Depois de reiniciar, alguém precisa entrar com a senha do Windows no notebook** para o agente abrir. Por isso,
-   ajuste as "Horas ativas" do Windows Update e faça as atualizações quando estiver por perto.
+3. Reinicie o notebook sem tocar em nada: o Windows deve entrar sozinho e o agente deve abrir. Se aparecer a tela de
+   senha, abra o Autologon de novo e confira o usuário e a senha.
+4. Ajuste as "Horas ativas" do Windows Update, para as reinicializações caírem fora do horário de atendimento.
 
 ## Conferir
 
@@ -66,7 +76,7 @@ Use este guia, e não o TROCA-NO-PC.md, quando o agente vai para **outro computa
 - [ ] Com o Tailscale desligado no celular, o painel **não** abre.
 - [ ] A aba Funil mostra os cartões dos dois quadros.
 - [ ] Uma mensagem de lead gerou sugestão, uma vez só.
-- [ ] Depois de reiniciar o notebook e entrar com a senha, o agente abriu sozinho.
+- [ ] Depois de reiniciar o notebook, sem digitar senha, o agente abriu sozinho.
 
 ## Voltar atrás
 
