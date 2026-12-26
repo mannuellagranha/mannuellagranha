@@ -2,6 +2,8 @@
 
 Este é o passo a passo para trocar o agente que roda hoje por este, no PC. Ninguém fez nada no PC ainda.
 
+**Vai para outro computador?** Siga o [NOTEBOOK-24H.md](NOTEBOOK-24H.md) em vez deste.
+
 - **Pasta antiga:** `E:\IA\Claude\agente-whatsapp-imovel\agente-whatsapp`
 - **Pasta nova:** `E:\IA\Claude\mannuellagranha\agentes\agente-whatsapp-geral`
 - **O Agente de documentos não entra na troca.** Não feche, não mude e não mexa nele.

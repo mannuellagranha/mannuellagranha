@@ -105,7 +105,7 @@ Ao ligar o agente, o navegador abre **http://localhost:3789**. Funciona neste co
   escrever antes, o adiamento cai. Se o computador estava desligado na hora, o retorno sai quando ele ligar, dentro do
   horário de atendimento.
 - **Aba Pendências:** o que o observador encontrou no WhatsApp, com um botão para marcar como resolvida.
-- **No celular:** veja [CELULAR.md](CELULAR.md).
+- **No celular:** veja [CELULAR.md](CELULAR.md). **Num notebook ligado 24 h:** veja [NOTEBOOK-24H.md](NOTEBOOK-24H.md).
 - Para desligar o painel: `PAINEL=nao` no `config.env`. Para não abrir o navegador sozinho: `PAINEL_ABRIR=nao`.
 
 ## Como você usa
