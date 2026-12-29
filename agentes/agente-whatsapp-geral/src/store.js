@@ -1,20 +1,28 @@
 // Estado local em arquivo JSON: mensagens já vistas, sugestões e dúvidas pendentes
-const fs = require('fs');
-const path = require('path');
+const { ler, gravar } = require('./arquivo');
 
 class Store {
   constructor(file) {
     this.file = file;
     this.data = { next: 1, seen: [], pending: [] };
-    if (file && fs.existsSync(file)) {
-      try { this.data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* arquivo corrompido: recomeça */ }
+    this.situacao = 'novo'; // 'copia': voltou da reserva; 'perdido': corrompido e sem reserva (quem usa avisa você)
+    if (file) {
+      const { dados, situacao } = ler(file);
+      this.situacao = situacao;
+      if (dados) this.data = { ...this.data, ...dados };
+      if (situacao === 'perdido') this.data.pausaGeral = true; // não sabe mais quem ignorar ou pausar: nada sai sozinho
     }
   }
 
   save() {
     if (!this.file) return;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.data, null, 1));
+    gravar(this.file, this.data);
+  }
+
+  /** Já vista? Só consulta. Compara também o código final do id: a mesma mensagem pode vir com outro id de conversa. */
+  viu(id) {
+    const fim = (id || '').split('_')[2];
+    return this.data.seen.includes(id) || Boolean(fim && fim.length >= 12 && this.data.seen.some((s) => s.split('_')[2] === fim));
   }
 
   alreadySeen(id) {

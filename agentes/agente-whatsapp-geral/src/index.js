@@ -11,6 +11,7 @@ const { Store } = require('./store');
 const { TrelloCRM, digits } = require('./trello');
 const { Observador, veioDeAnuncio } = require('./observador');
 const { Ouvido } = require('./audio');
+const { recuperar } = require('./recuperar');
 
 // ---------------------------------------------------------------- log em tela + arquivo
 fs.mkdirSync(config.DATA_DIR, { recursive: true });
@@ -108,7 +109,7 @@ const wa = {
     await chat.sendStateTyping().catch(() => {});
     await sleep(Math.min(2000 + text.length * 60, 12000));
     const telefone = await resolvePhone(chatId);
-    if (!podeEnviar()) { await chat.clearState().catch(() => {}); throw new Error('envio cancelado pela pausa geral'); }
+    if (!podeEnviar()) { await chat.clearState().catch(() => {}); throw new Error('envio cancelado antes de sair'); }
     markOut(telefone, text);
     await client.sendMessage(chatId, text);
     await chat.clearState().catch(() => {});
@@ -208,6 +209,10 @@ const observador = new Observador({
   log,
 });
 agent.observador = observador; // o painel mostra as pendências
+for (const [nome, x] of [['do agente', agent.store], ['do observador', observador]]) {
+  if (x.situacao === 'copia') log.error(`O arquivo de estado ${nome} estava corrompido ou faltando; voltei da cópia de reserva.`);
+  if (x.situacao === 'perdido') log.error(`O arquivo de estado ${nome} estava corrompido e não havia cópia; comecei do zero.`);
+}
 // comandos do dono: primeiro os do observador (*pendencias, *resolvido, *privado, *observar), depois os do agente
 const comandoDono = async (text) => { if (!(await observador.comando(text))) await agent.onOwnerCommand(text); };
 
@@ -280,6 +285,19 @@ client.on('ready', async () => {
   await wa.notifyOwner('🤖 Agente ligado (Imóvel + MML Engenharia/Solar). Mande ```*ajuda``` para ver os comandos.'
     + (agent.painel ? ` Painel de aprovação: ${agent.painelRemoto || agent.painel}` : ''))
     .catch((e) => log.error(e));
+  if (!global.__estadoAvisado) { // arquivo de estado corrompido (queda de luz, disco): você precisa saber
+    global.__estadoAvisado = true;
+    if (agent.store.situacao === 'copia') {
+      await agent._avisar('⚠️ O arquivo de estado do agente estava corrompido ou faltando. Voltei da cópia de reserva: confira no painel o que foi feito nos últimos minutos antes da queda.');
+    }
+    if (agent.store.situacao === 'perdido') {
+      await agent._avisar('🚨 O arquivo de estado do agente estava corrompido e não havia cópia. Comecei do zero e deixei a *pausa geral ligada*: '
+        + 'refaça a lista de conversas pausadas e ignoradas e depois desligue a pausa no painel.');
+    }
+    if (['copia', 'perdido'].includes(observador.situacao)) {
+      await agent._avisar(`⚠️ O arquivo do observador estava corrompido; ${observador.situacao === 'copia' ? 'voltei da cópia de reserva' : 'comecei do zero, inclusive a lista de contatos privados'}.`);
+    }
+  }
   if (agent.painel && config.PAINEL_ABRIR && !global.__painelAberto) { // abre o painel no navegador padrão
     global.__painelAberto = true;
     const cmd = process.platform === 'win32' ? `start "" "${agent.painel}"` : process.platform === 'darwin' ? `open "${agent.painel}"` : `xdg-open "${agent.painel}"`;
@@ -291,6 +309,8 @@ client.on('ready', async () => {
       agent.tick().catch((e) => log.error('Erro no follow-up', e));
       observador.tick().catch((e) => log.error('Erro no observador', e)); // pendências do WhatsApp (se ligado)
     }, 10 * 60e3);
+    setInterval(() => agent.reprocessar().catch((e) => log.error('Erro na fila de mensagens', e)), 60e3);
+    setInterval(() => acompanhar().catch((e) => log.error('Erro na recuperação de mensagens', e)), 60e3);
     setInterval(() => agent.retornos().catch((e) => log.error('Erro nos retornos adiados', e)), 60e3);
     // primeira rodada 1 minuto depois de ligar: não espera o lead escrever para retomar conversas paradas
     setTimeout(() => agent.tick().catch((e) => log.error('Erro no follow-up', e)), 60e3);
@@ -304,6 +324,38 @@ client.on('ready', async () => {
       + '"ATTA" (link *Token* na página da API Key). Corrija e reinicie o agente.').catch(() => {});
   }
 });
+
+// Marca a cada minuto até quando o agente esteve acompanhando. Depois de ligar, ou de a internet voltar, lê o que
+// chegou nesse intervalo. Na primeira vez não há marca, então não há o que recuperar.
+let emDia = false;
+let lendo = false;
+let falhas = 0;
+async function acompanhar() {
+  if (!pronto || saindo || lendo) return;
+  lendo = true;
+  try {
+    const estado = await Promise.race([client.getState(), sleep(15e3)]).catch(() => null);
+    if (estado !== 'CONNECTED') { emDia = false; return; }
+    const inicio = Date.now();
+    const desde = agent.store.data.vistoAte;
+    if (!emDia && desde) {
+      try {
+        await recuperar({ client, agent, desde, tipos: TIPOS_CONVERSA, marca: MARK, telefone: resolvePhone, ouvir, ehAudio, veioDeAnuncio, log,
+          atende: (contato, chatId) => !myIds.has(chatId) && chatId !== ownerChatId
+            && !(config.MODO === 'pessoal' && contato.isMyContact && !agent.isRouted(chatId)) });
+      } catch (e) {
+        falhas += 1;
+        log.error('Não consegui ler as conversas para recuperar mensagens', e.message);
+        if (falhas < 5) return; // tenta de novo no próximo minuto, sem avançar a marca
+        await agent._avisar('⚠️ Não consegui conferir as mensagens que chegaram com o agente desligado. Olhe as conversas não lidas no celular.');
+      }
+    }
+    falhas = 0;
+    emDia = true;
+    agent.store.data.vistoAte = inicio;
+    agent.store.save();
+  } finally { lendo = false; }
+}
 
 // Chamar initialize() de novo no mesmo cliente abre um segundo Chrome na mesma pasta ("browser is already
 // running") e o evento chega várias vezes seguidas. Então fecha tudo e sai: o INICIAR.bat reinicia limpo.
@@ -388,6 +440,7 @@ async function tratarMensagem(msg) {
         return;
       }
       if (chatId === ownerChatId) return;
+      agent.store.alreadySeen(msg.id._serialized); // já tratada: não volta na recuperação
       if (isOurs(await resolvePhone(chatId), msg.body)) return; // enviada pelo agente
       const key = await resolvePhone(chatId);
       if (msg.type === 'chat') await agent.onManualReply({ chatId, key, text: msg.body });
@@ -418,6 +471,7 @@ async function tratarMensagem(msg) {
       kind: msg.type,
       text: falado || msg.body || '',
       transcrito: Boolean(falado),
+      anuncio: veioDeAnuncio(msg._data), // clicou em anúncio do Facebook/Instagram
     });
   } catch (e) {
     log.error('Erro tratando mensagem', e);

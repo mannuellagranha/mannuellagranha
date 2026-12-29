@@ -61,8 +61,9 @@ const spParts = (ts) => Object.fromEntries(new Intl.DateTimeFormat('en-CA', { ti
 const diaSP = (ts) => { const p = spParts(ts); return `${p.year}-${p.month}-${p.day}`; };
 const WD = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
-const now = () => new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
+const quando = (ts) => new Date(ts).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit',
   hour: '2-digit', minute: '2-digit' });
+const now = () => quando(Date.now());
 const isText = (k) => k === 'chat' || k === 'text';
 // avisos automáticos do WhatsApp que versões antigas gravaram no Trello: não entram no histórico enviado ao Claude
 const RUIDO = /\[(?:enviou )?(?:notification_template|automated_greeting_message|protocol|e2e_notification|ciphertext)[^\]]*\]/;
@@ -81,6 +82,14 @@ function semelhanca(a, b) {
   return (2 * comum) / (ta.length + tb.length);
 }
 
+// Texto pronto do botão do anúncio do imóvel ("Olá, vi seu anúncio de apartamento…"). Corretor que cita o anúncio não conta.
+const pareceAnuncio = (msgs) => msgs.some((m) => /\bvi (?:o |o seu |seu )?an[úu]ncio d[eoa] (?:seu )?(?:apartamento|apto|ap\b|im[óo]vel)/i.test(m))
+  && !msgs.some((m) => /corretor|imobili[áa]ria|parceria/i.test(m));
+
+const TENTAR_EM = [1, 2, 5, 15, 30]; // minutos até tentar de novo uma mensagem que não consegui tratar
+const DESISTIR_EM = 24 * 3600e3;
+const SOZINHO_ATE = 15 * 60e3; // resposta preparada com mais atraso que isto espera a sua aprovação
+
 class Agent {
   /**
    * @param wa    { sendToLead(chatId, text), notifyOwner(text) }
@@ -88,7 +97,16 @@ class Agent {
    */
   constructor({ wa, crms, brain, store, log = console }) {
     Object.assign(this, { wa, crms, brain, store, log });
-    this.buffers = new Map();
+    this.store.data.fila ||= [];       // mensagens recebidas ainda não tratadas: ficam no disco até ir para o Trello e ter sugestão
+    this.store.data.notas ||= [];      // comentários que o Trello não aceitou na hora: { negocio, cardId, texto, ts }
+    for (const e of this.store.data.fila) Object.assign(e, { reinicio: true, proxima: 0 });
+    this.timersFila = new Map();       // conversa -> espera do AGRUPAR_S
+    this.emCurso = new Set();          // entradas da fila sendo tratadas agora
+    this.fluxo = new Map();            // conversa -> Promise: uma leva de mensagens por vez
+    this.envios = new Map();           // conversa -> Promise: um envio por vez
+    this.enviando = new Set();         // sugestões na vez de enviar
+    this.chegadas = new Map();         // conversa -> quantas mensagens do lead chegaram desde que ligou
+    this.manuais = new Map();          // conversa -> quantas vezes você respondeu direto desde que ligou
     this.store.data.route ||= {};
     this.store.data.ignored ||= [];
     this.store.data.paused ||= [];
@@ -192,6 +210,7 @@ class Agent {
   /** Deixa de tratar a conversa como lead: fecha pendências, tira das retomadas e passa a ignorar. */
   _naoELead(chatId) {
     for (const i of this.store.openFor(chatId)) { clearTimeout(this.timers.get(i.code)); this.store.close(i.code, 'dismissed'); }
+    this.store.data.fila = this.store.data.fila.filter((e) => e.chatId !== chatId);
     delete this.store.data.route[chatId];
     delete this.store.data.conv[chatId];
     delete this.store.data.autoConv[chatId];
@@ -502,15 +521,14 @@ class Agent {
     return this.store.data.conv[chatId];
   }
 
-  _registrarEntrada(chatId) {
+  _registrarEntrada(chatId, ts = this.clock()) {
     const c = this._conv(chatId);
-    Object.assign(c, { lastIn: this.clock(), outs: [], followups: 0, lastFollowupAt: 0, encerrado: false, adiadoAte: 0 });
+    Object.assign(c, { lastIn: ts, outs: [], followups: 0, lastFollowupAt: 0, encerrado: false, adiadoAte: 0 });
     this.store.save();
   }
 
-  _registrarSaida(chatId) {
+  _registrarSaida(chatId, t = this.clock()) {
     const c = this._conv(chatId);
-    const t = this.clock();
     c.lastOut = t;
     c.outs = [...c.outs.filter((x) => x >= c.lastIn), t];
     this.store.save();
@@ -557,56 +575,198 @@ class Agent {
     this.recentes.set(dk, t0);
     if (this.recentes.size > 500) this.recentes.clear();
     if (this.store.data.ignored.includes(lead.chatId)) return;
-    const audio = Boolean(lead.transcrito && lead.text);
-    const content = audio ? `🎤 ${lead.text}` : isText(lead.kind) ? lead.text : `[enviou ${KIND[lead.kind] || lead.kind}]`;
-    const buf = this.buffers.get(lead.chatId) || { lead, msgs: [], kinds: [] };
-    buf.lead = { ...buf.lead, ...lead };
-    buf.msgs.push(`📩 Lead (${now()}): ${content}`);
-    buf.kinds.push(audio ? 'chat' : lead.kind);
-    buf.audio ||= audio;
-    this.buffers.set(lead.chatId, buf);
+    this._somar(this.chegadas, lead.chatId);
+    const e = this._entrada(lead);
+    this._juntar(e, lead, now());
+    Object.assign(e, { respondida: false, proxima: 0 });
+    this.store.save();
 
     if (config.AGRUPAR_S > 0) { // agrupa mensagens seguidas antes de responder
-      clearTimeout(buf.timer);
-      buf.timer = setTimeout(() => this._flush(lead.chatId).catch((e) => this._erro(e, lead)), config.AGRUPAR_S * 1000);
+      clearTimeout(this.timersFila.get(lead.chatId));
+      this.timersFila.set(lead.chatId, setTimeout(() => {
+        this.timersFila.delete(lead.chatId);
+        this._flush(lead.chatId);
+      }, config.AGRUPAR_S * 1000));
       return;
     }
     await this._flush(lead.chatId);
   }
 
+  // =============================================================== fila de mensagens (sobrevive a erro e a reinício)
+  _somar(mapa, chatId) { mapa.set(chatId, (mapa.get(chatId) || 0) + 1); }
+
+  /** Entrada da fila que ainda aceita mensagens desta conversa; cria se não houver. */
+  _entrada({ chatId, key, name }) {
+    const { fila } = this.store.data;
+    let e = fila.find((x) => x.chatId === chatId && !this.emCurso.has(x));
+    if (!e) {
+      e = { chatId, lead: { chatId, key, name }, msgs: [], kinds: [], feitas: 0, desde: this.clock() };
+      fila.push(e);
+    }
+    Object.assign(e.lead, { key, name: name || e.lead.name });
+    return e;
+  }
+
+  _juntar(e, m, hora) {
+    const audio = Boolean(m.transcrito && m.text);
+    const content = audio ? `🎤 ${m.text}` : isText(m.kind) ? m.text : `[enviou ${KIND[m.kind] || m.kind}]`;
+    e.msgs.push(`📩 Lead (${hora}): ${content}`);
+    e.kinds.push(audio ? 'chat' : m.kind);
+    e.audio ||= audio;
+    e.anuncio ||= Boolean(m.anuncio);
+  }
+
+  /** Trata as mensagens da conversa, uma leva por vez. Nunca rejeita: o que falha volta para a fila. */
+  _flush(chatId) {
+    const vez = (this.fluxo.get(chatId) || Promise.resolve()).then(() => this._processar(chatId))
+      .catch((err) => this.log.error('Erro na fila de mensagens', err));
+    this.fluxo.set(chatId, vez);
+    return vez.then(() => { if (this.fluxo.get(chatId) === vez) this.fluxo.delete(chatId); });
+  }
+
+  async _processar(chatId) {
+    const [e, ...outras] = this.store.data.fila.filter((x) => x.chatId === chatId);
+    if (!e) return;
+    for (const o of outras) { // chegou mais enquanto a primeira falhava: trata tudo junto
+      e.msgs.push(...o.msgs); e.kinds.push(...o.kinds); e.lead = o.lead;
+      for (const k of ['audio', 'anuncio', 'recuperada', 'reinicio']) e[k] ||= o[k];
+      e.respondida = o.respondida; e.manual = o.manual || e.manual;
+    }
+    this.store.data.fila = this.store.data.fila.filter((x) => !outras.includes(x));
+    this.emCurso.add(e);
+    try {
+      await this._tratar(e);
+      this._tirarDaFila(e);
+    } catch (err) {
+      e.tentativas = (e.tentativas || 0) + 1;
+      if (this.clock() - e.desde > DESISTIR_EM) {
+        this._tirarDaFila(e);
+        this.log.error('Desisti de uma mensagem', err);
+        await this._avisar(`❌ Não consegui tratar a mensagem de ${e.lead.name || e.lead.key} depois de um dia tentando: ${err.message}\n`
+          + 'Responda direto pelo WhatsApp.');
+        return;
+      }
+      e.proxima = this.clock() + TENTAR_EM[Math.min(e.tentativas, TENTAR_EM.length) - 1] * 60e3;
+      this.store.save();
+      this.log.error('Erro processando lead; vou tentar de novo', err);
+      if (e.tentativas === 1) await this._avisar(`⚠️ Erro ao processar mensagem de ${e.lead.name || e.lead.key}: ${err.message}\nEla está guardada e eu tento de novo sozinho.`);
+    } finally { this.emCurso.delete(e); }
+  }
+
+  _tirarDaFila(e) { this.store.data.fila = this.store.data.fila.filter((x) => x !== e); this.store.save(); }
+
+  async _avisar(texto) { try { await this.wa.notifyOwner(texto); } catch (e) { this.log.error('Aviso não enviado', e.message); } }
+
+  /** A cada minuto: mensagens e anotações que falharam ou que sobraram de antes de reiniciar. */
+  async reprocessar() {
+    const t = this.clock();
+    const prontas = this.store.data.fila.filter((e) => !this.emCurso.has(e) && !this.timersFila.has(e.chatId) && (e.proxima || 0) <= t);
+    for (const chatId of new Set(prontas.map((e) => e.chatId))) await this._flush(chatId);
+    if (this.anotando) return;
+    this.anotando = true;
+    try {
+      const falhou = new Set(); // mantém a ordem dentro de cada cartão
+      for (const n of [...this.store.data.notas]) {
+        if (falhou.has(n.cardId)) continue;
+        try { await this.crms[n.negocio].comment(n.cardId, n.texto); } catch (e) {
+          if (!/: 404 /.test(e.message) && t - n.ts < 7 * 86400e3) { falhou.add(n.cardId); continue; }
+          this.log.error('Anotação descartada (cartão apagado ou uma semana sem conseguir)', e.message);
+        }
+        this.store.data.notas = this.store.data.notas.filter((x) => x !== n);
+        this.store.save();
+      }
+    } finally { this.anotando = false; }
+  }
+
+  /** Comentário no cartão do lead que não pode se perder: se o Trello falhar, fica guardado e vai depois. */
+  async _anotar(negocio, cardId, texto) {
+    if (!this.store.data.notas.some((n) => n.cardId === cardId)) {
+      try { await this.crms[negocio].comment(cardId, texto); return; } catch (e) { this.log.error('Trello não gravou a anotação; tento depois', e.message); }
+    }
+    this.store.data.notas.push({ negocio, cardId, texto, ts: this.clock() });
+    this.store.save();
+  }
+
+  /** Histórico do cartão, com o que ainda não foi gravado no Trello. */
+  async _historico(negocio, cardId) {
+    const gravados = await this.crms[negocio].comments(cardId);
+    return [...gravados, ...this.store.data.notas.filter((n) => n.cardId === cardId).map((n) => n.texto)];
+  }
+
+  jaVista(id) { return this.store.viu(id); }
+
+  /** Mensagens de quando o agente estava desligado, em ordem. msgs = [{ id, fromMe, kind, text, transcrito, ts, anuncio }] */
+  async recuperarConversa({ chatId, key, name, msgs }) {
+    chatId = this._canon(chatId, key);
+    const novas = msgs.filter((m) => !this.jaVista(m.id));
+    if (!novas.length || this.store.data.ignored.includes(chatId)) return false;
+    const recebidas = novas.filter((m) => !m.fromMe);
+    if (!recebidas.length && !this.isRouted(chatId)) return false;
+    if (recebidas.length) this._somar(this.chegadas, chatId);
+    const e = this._entrada({ chatId, key, name });
+    for (const m of novas) {
+      if (!m.fromMe) { this._juntar(e, m, quando(m.ts)); continue; }
+      const texto = isText(m.kind) ? m.text : m.transcrito ? `🎤 ${m.text}` : `[${KIND[m.kind] || m.kind}]`;
+      e.msgs.push(`📤 Mannuel respondeu direto (${quando(m.ts)}): ${texto}`);
+    }
+    const ultima = novas[novas.length - 1];
+    if (recebidas.length) e.chegou = recebidas[recebidas.length - 1].ts;
+    Object.assign(e, { recuperada: true, respondida: ultima.fromMe, saiu: ultima.fromMe ? ultima.ts : 0, proxima: 0 });
+    for (const m of novas) this.store.alreadySeen(m.id);
+    this.store.save();
+    await this._flush(chatId);
+    return true;
+  }
+
   /** Descobre de qual negócio é a conversa: memória local → cartão existente → triagem pelo Claude */
-  async _rota(lead, msgs, kinds) {
+  async _rota({ lead, msgs, kinds, anuncio, tentativas = 0 }) {
     const saved = this.store.data.route[lead.chatId];
     if (saved) return { negocio: saved.negocio, frente: saved.frente, card: await this.crms[saved.negocio].findLead(lead.key) };
     for (const [negocio, crm] of Object.entries(this.crms)) {
       const card = await crm.findLead(lead.key);
       if (card) return { negocio, frente: negocio === 'mml' ? 'engenharia' : null, card };
     }
-    if (!kinds.some(isText)) return { categoria: 'midia' };
+    // veio do anúncio do imóvel: é lead mesmo que a triagem fique na dúvida (ela só pode mandar para a MML)
+    const doAnuncio = anuncio || pareceAnuncio(msgs) ? { ...ROTA_POR_CATEGORIA.imovel, card: null } : null;
+    if (!kinds.some(isText)) return doAnuncio || { categoria: 'midia' };
     const { categoria, motivo } = await this.brain.classify({ historico: msgs, leadNome: lead.name });
-    if (!ROTA_POR_CATEGORIA[categoria]) return { categoria, motivo };
+    if (!ROTA_POR_CATEGORIA[categoria]) {
+      if (doAnuncio) return doAnuncio;
+      if (/^falha na triagem/.test(motivo || '') && tentativas < 3) throw new Error(motivo); // API fora do ar não é "não é lead"
+      return { categoria, motivo };
+    }
     return { ...ROTA_POR_CATEGORIA[categoria], card: null };
   }
 
-  async _flush(chatId) {
-    const buf = this.buffers.get(chatId);
-    if (!buf) return;
-    this.buffers.delete(chatId);
-    const { lead, msgs, kinds } = buf;
+  async _tratar(e) {
+    const { chatId, lead, msgs, kinds } = e;
+    if (this.store.data.ignored.includes(chatId)) return undefined;
+    const ordem = this.chegadas.get(chatId) || 0;
+    const manuais = this.manuais.get(chatId) || 0;
 
-    const r = await this._rota(lead, msgs, kinds);
+    const r = await this._rota(e);
     if (!r.negocio) return this._ignorar(lead, msgs, r);
 
     const crm = this.crms[r.negocio];
     let { card } = r;
-    let isNew = false;
-    if (!card) ({ card, isNew } = await crm.getOrCreateLead(lead.key, lead.name, r.frente));
+    if (!card && !kinds.length) return undefined; // só respostas suas, e o cartão não existe mais
+    if (!card) { ({ card, isNew: e.isNew } = await crm.getOrCreateLead(lead.key, lead.name, r.frente)); }
+    const { isNew = false } = e; // vale também para a nova tentativa
     const rota = { negocio: r.negocio, frente: r.frente };
     this.store.data.route[chatId] = { ...rota, key: lead.key, name: lead.name };
-    this._registrarEntrada(chatId);
+    if (kinds.length) this._registrarEntrada(chatId, e.chegou || (e.tentativas || e.reinicio ? e.desde : this.clock()));
 
-    for (const m of msgs) await crm.comment(card.id, m);
-    if (this.store.data.paused.includes(chatId)) return; // você está atendendo: só registra
+    while (e.feitas < msgs.length) { await crm.comment(card.id, msgs[e.feitas]); e.feitas += 1; this.store.save(); }
+
+    // uma resposta saindo agora termina e entra no histórico antes de eu preparar a próxima
+    await this.envios.get(chatId);
+    if (e.respondida) { // você já respondeu depois da última mensagem: só registra
+      this._registrarSaida(chatId, e.saiu || this.clock());
+      for (const d of this.store.openFor(chatId, 'draft')) this.store.close(d.code, 'manual');
+      if (e.manual) await this._aprenderFatos(rota, msgs.filter((m) => m.startsWith('📩')).join('\n'), e.manual);
+      return undefined;
+    }
+    if (this.store.data.paused.includes(chatId)) return undefined; // você está atendendo: só registra
     let prazo = 0; // o lead escreveu de novo durante a espera: a resposta refeita respeita o prazo da primeira
     for (const d of this.store.openFor(chatId, 'draft')) {
       if (d.payload.auto) prazo = d.payload.prazo || 0;
@@ -617,20 +777,30 @@ class Agent {
     if (!kinds.some(isText)) {
       const code = this.store.add('draft', { ...this._ref(lead), ...rota, cardId: card.id },
         { leadName: lead.name, leadMsg: lastText, resposta: '', cardName: card.name });
-      return this.wa.notifyOwner(`${this._tag(rota)} · *${card.name}* enviou ${KIND[kinds[0]] || 'mídia'}, `
+      return this._avisar(`${this._tag(rota)} · *${card.name}* enviou ${KIND[kinds[0]] || 'mídia'}, `
         + `que eu não consigo ler.\nOuça/veja no celular e responda aqui com ${C(`${code} sua resposta`)}`);
     }
 
-    let draft = await this._draft(rota, await crm.comments(card.id), lead.name, isNew);
+    let draft = await this._draft(rota, await this._historico(r.negocio, card.id), lead.name, isNew);
     if (await this._simular(rota, card, lead.chatId, draft)) { // resultado entrou no histórico: refaz a resposta com ele
-      draft = await this._draft(rota, await crm.comments(card.id), lead.name, false);
+      draft = await this._draft(rota, await this._historico(r.negocio, card.id), lead.name, false);
       draft.simular = null;
     }
     // a transcrição pode errar um nome ou um número: não responde sozinho, a menos que você tenha liberado.
     // Áudio que não consegui ouvir junto com texto: a resposta pode ignorar o que foi dito, então também espera você.
     const naoOuvi = kinds.some((k) => k === 'ptt' || k === 'audio');
-    if ((naoOuvi || (buf.audio && !config.AUDIO_SOZINHO)) && draft.confianca === 'alta') draft.confianca = 'media';
-    await this._present(card, lead, rota, draft, lastText, { prazo });
+    if ((naoOuvi || (e.audio && !config.AUDIO_SOZINHO)) && draft.confianca === 'alta') draft.confianca = 'media';
+    if ((this.manuais.get(chatId) || 0) !== manuais) return undefined; // você respondeu enquanto eu preparava
+    // atrasada (agente desligado, Trello fora do ar): a conversa pode ter andado, então espera a sua aprovação
+    const atrasada = Boolean(e.recuperada || e.reinicio || this.clock() - e.desde > SOZINHO_ATE);
+    const antes = this.store.data.next;
+    try {
+      await this._present(card, lead, rota, draft, lastText, { prazo, ordem, aprovar: atrasada });
+    } catch (err) {
+      if (this.store.data.next === antes) throw err;
+      await this._erro(err, lead); // a sugestão já está guardada: tentar de novo criaria outra igual
+    }
+    return undefined;
   }
 
   /** Roda a calculadora da CAIXA quando o Claude pede; grava o resultado no cartão. Devolve true se gravou algo. */
@@ -697,17 +867,19 @@ class Agent {
       const qc = this.store.add('question', { ...this._ref(lead), ...rota, cardId: card.id },
         { pergunta: q, leadName: lead.name, cardName: card.name });
       qCodes.push(qc);
-      await crm.addPendente(`#${qc} (${card.name}): ${q}`);
+      await crm.addPendente(`#${qc} (${card.name}): ${q}`).catch((e) => this.log.error('Dúvida não anotada no Trello', e.message));
     }
 
+    // uma sugestão por conversa: a nova substitui a que estava esperando
+    for (const d of this.store.openFor(lead.chatId, 'draft')) if (!this.enviando.has(d.code)) this.store.close(d.code, 'superseded');
     const code = this.store.add('draft', { ...this._ref(lead), ...rota, cardId: card.id },
-      { leadName: lead.name, leadMsg: lastText, resposta: draft.resposta, cardName: card.name,
+      { ordem: opts.ordem, leadName: lead.name, leadMsg: lastText, resposta: draft.resposta, cardName: card.name,
         followup: opts.followup || 0, fotos: Boolean(draft.enviarFotos), visita: draft.visita || '' });
 
     // conversa aprovada no painel: o agente segue sozinho; "sempre aprovar": nunca; padrão: regra do negócio
     if (draft.resposta && draft.resposta.replace(/[^\p{L}\p{N}]/gu, '').length < 6) draft.confianca = 'baixa'; // "ok", "sim": nunca sozinho
     const convAuto = this.store.data.autoConv[lead.chatId];
-    const podeSozinho = !this.store.data.pausaGeral && draft.resposta && !draft.encaminhar && !qCodes.length
+    const podeSozinho = !opts.aprovar && !this.store.data.pausaGeral && draft.resposta && !draft.encaminhar && !qCodes.length
       && !['proposta'].includes(draft.etapa) && !this.store.data.paused.includes(lead.chatId)
       && (convAuto === true || (convAuto !== false && draft.confianca === 'alta' && this._autonomo(rota.negocio)));
     if (podeSozinho) return this._agendarEnvio(code, card, rota, draft, lastText, opts);
@@ -778,21 +950,41 @@ class Agent {
   async onManualReply({ chatId, key, text }) {
     if (!text) return;
     chatId = this._canon(chatId, key);
+    this._somar(this.manuais, chatId);
+    const linha = `📤 Mannuel respondeu direto (${now()}): ${text}`;
     const rota = this.store.data.route[chatId];
-    if (!rota) return; // conversa que não é lead
+    const naFila = () => this.store.data.fila.find((e) => e.chatId === chatId && !this.emCurso.has(e));
+    const guardar = (e) => {
+      e.msgs.push(linha);
+      Object.assign(e, { respondida: true, manual: [e.manual, text].filter(Boolean).join('\n') });
+      this.store.save();
+    };
+    const esperando = naFila();
+    if (esperando) guardar(esperando); // a mensagem do lead ainda não foi para o Trello: a sua entra depois dela
+    if (!rota) return; // conversa que não é lead (ou que ainda vai passar pela triagem)
     const crm = this.crms[rota.negocio];
-    const card = await crm.findLead(key);
-    if (!card) return;
-    await crm.comment(card.id, `📤 Mannuel respondeu direto (${now()}): ${text}`);
+    // primeiro fecha o que ia sair sozinho; o Trello pode demorar ou falhar
     this._registrarSaida(chatId);
     const open = this.store.openFor(chatId, 'draft');
-    for (const d of open) this.store.close(d.code, 'manual');
+    for (const d of open) { clearTimeout(this.timers.get(d.code)); this.store.close(d.code, 'manual'); }
     if (open.some((d) => d.payload.resposta)) await this._decisao(rota.negocio, 'manual');
     const last = open[open.length - 1];
+    let card = null;
+    if (!esperando) {
+      try { card = await crm.findLead(key); } catch (e) {
+        this.log.error('Trello fora do ar; guardei a sua resposta', e.message);
+        guardar(this._entrada({ chatId, key, name: rota.name }));
+        return;
+      }
+      if (!card) return;
+      await this._anotar(rota.negocio, card.id, linha);
+    }
     if (last) {
       await crm.addAprendizado(`💬 RESPOSTA MANUAL (${now()})\nLead disse: ${last.payload.leadMsg}\n`
-        + (last.payload.resposta ? `Sugestão do agente: ${last.payload.resposta}\n` : '') + `Mannuel enviou: ${text}`);
+        + (last.payload.resposta ? `Sugestão do agente: ${last.payload.resposta}\n` : '') + `Mannuel enviou: ${text}`)
+        .catch((e) => this.log.error('Aprendizado não anotado no Trello', e.message));
     }
+    if (!card) return; // os fatos são aprendidos quando a fila andar
     const ult = limpar(await crm.comments(card.id)).filter((l) => l.startsWith('📩 Lead')).slice(-3).join('\n');
     await this._aprenderFatos(rota, (last && last.payload.leadMsg) || ult, text);
   }
@@ -969,6 +1161,8 @@ class Agent {
         const txt = isText(h.kind) ? h.text : `[${KIND[h.kind] || h.kind}]`;
         if (txt) await crm.comment(card.id, `${h.fromMe ? '📤 Mannuel' : '📩 Lead'} (${quando}): ${txt}`);
       }
+      // o histórico importado já inclui o que estava na fila
+      this.store.data.fila = this.store.data.fila.filter((e) => e.chatId !== c.chatId || this.emCurso.has(e));
     }
     const conv = this._conv(c.chatId);
     const ins = hist.filter((h) => !h.fromMe).map((h) => h.ts);
@@ -1009,74 +1203,92 @@ class Agent {
     if (/@(g\.us|newsletter|broadcast)$/.test(chatId)) throw new Error('não envio mensagens para grupos');
     const rota = this.store.data.route[chatId];
     const abertas = this.store.openFor(chatId, 'draft');
-    if (this.enviando && abertas.some((i) => this.enviando.has(i.code))) throw new Error('outra resposta está sendo enviada agora para esta conversa');
+    if (abertas.some((i) => this.enviando.has(i.code))) throw new Error('outra resposta está sendo enviada agora para esta conversa');
     // a sugestão que estava na fila não pode sair sozinha junto com esta mensagem
     for (const i of abertas) { clearTimeout(this.timers.get(i.code)); this.timers.delete(i.code); i.payload.auto = false; }
-    this.enviando ||= new Set();
     for (const i of abertas) this.enviando.add(i.code); // nem um clique em "Aprovar" durante o envio
-    try { await this.wa.sendToLead(chatId, texto); } finally { for (const i of abertas) this.enviando.delete(i.code); }
+    try { await this._comEnvio(chatId, () => this.wa.sendToLead(chatId, texto)); } finally { for (const i of abertas) this.enviando.delete(i.code); }
     for (const i of abertas) this.store.close(i.code, 'manual');
     this.atividade.unshift({ ts: Date.now(), text: `📤 Enviado a seu pedido para ${conversa.nome}: ${texto}` });
     if (!rota || !rota.key) return;
     this._registrarSaida(chatId);
     try {
       const card = await this.crms[rota.negocio].findLead(rota.key);
-      if (card) await this.crms[rota.negocio].comment(card.id, `📤 Mannuel respondeu pelo painel (${now()}): ${texto}`);
+      if (card) await this._anotar(rota.negocio, card.id, `📤 Mannuel respondeu pelo painel (${now()}): ${texto}`);
     } catch (e) { this.log.error('Mensagem enviada, mas não anotei no Trello', e.message); }
+  }
+
+  /** Um envio por vez em cada conversa. */
+  async _comEnvio(chatId, fn) {
+    const vez = (this.envios.get(chatId) || Promise.resolve()).then(fn);
+    const fim = vez.then(() => {}, () => {});
+    this.envios.set(chatId, fim);
+    try { return await vez; } finally { if (this.envios.get(chatId) === fim) this.envios.delete(chatId); }
   }
 
   async _sendToLead(item, text, edited, automatico = false, forcar = false) {
     const p = item.payload;
-    const crm = this.crms[item.negocio];
     // o envio leva alguns segundos (pausa "humana"): um segundo clique ou "aprovar todas" não pode enviar de novo
-    this.enviando ||= new Set();
     if (this.enviando.has(item.code) || !this.store.get(item.code)) return undefined;
     const hoje = this._semRespostaHoje(item.chatId);
     if (!forcar && hoje >= config.MAX_SEM_RESPOSTA_DIA) {
       return this._info(`⏳ ${p.cardName} já tem ${hoje} mensagens sem resposta hoje `
         + `(limite: ${config.MAX_SEM_RESPOSTA_DIA}). Para enviar mesmo assim: ${C(`forçar ${item.code}`)}`);
     }
-    const podeEnviar = () => !(automatico && this.store.data.pausaGeral);
+    // conferido até o último instante. Automática: se o lead escreveu mais, a resposta é refeita com tudo junto.
+    const chegouMais = () => p.ordem !== undefined && (this.chegadas.get(item.chatId) || 0) > p.ordem;
+    const podeEnviar = () => Boolean(this.store.get(item.code)) && !(automatico && (this.store.data.pausaGeral || chegouMais()));
     if (!podeEnviar()) return undefined; // pausa geral: a sugestão continua aberta, esperando você
     this.enviando.add(item.code);
     try {
+      return await this._comEnvio(item.chatId, () => this._enviarAgora(item, text, edited, automatico, podeEnviar));
+    } finally { this.enviando.delete(item.code); }
+  }
+
+  async _enviarAgora(item, text, edited, automatico, podeEnviar) {
+    const p = item.payload;
+    const crm = this.crms[item.negocio];
+    if (!podeEnviar()) return undefined;
+    try {
       await this.wa.sendToLead(item.chatId, text, podeEnviar);
     } catch (e) {
-      this.enviando.delete(item.code);
-      if (!podeEnviar()) return undefined;
+      if (!podeEnviar()) { p.auto = false; this.store.save(); return undefined; }
       this.log.error('Falha no envio', e);
       return this.wa.notifyOwner(`❌ Não consegui enviar para ${p.cardName}: ${e.message}`);
     }
     this.store.close(item.code, 'sent');
-    this.enviando.delete(item.code);
     clearTimeout(this.timers.get(item.code));
     this._registrarSaida(item.chatId);
-    if (!automatico && p.resposta) {
-      const igual = !edited || semelhanca(p.resposta, text) >= 0.9;
-      await this._decisao(item.negocio, igual ? 'aprovada' : 'editada');
-    }
-    if (edited) await this._aprenderFatos({ negocio: item.negocio, frente: item.frente }, p.leadMsg, text);
+    // o texto entra no histórico antes de tudo, com ou sem fotos: é por ele que o agente sabe o que já perguntou
+    const tag = automatico ? '🤖 Enviado automaticamente' : edited ? '✏️ Enviado (versão do Mannuel)' : '✅ Enviado (sugestão aprovada)';
+    await this._anotar(item.negocio, item.cardId, `${tag} (${now()}): ${text}`);
     const conv = this._conv(item.chatId);
     if (p.visita && !edited && conv.visita !== p.visita) {
       conv.visita = p.visita;
       this.store.save();
-      await crm.comment(item.cardId, `📅 Visita combinada: ${p.visita} (${now()})`);
-      await this.wa.notifyOwner(`📅 *Visita combinada* com ${p.cardName}: *${p.visita}*. Se não puder, avise o lead direto pelo WhatsApp.`);
+      await this._anotar(item.negocio, item.cardId, `📅 Visita combinada: ${p.visita} (${now()})`);
+      await this._avisar(`📅 *Visita combinada* com ${p.cardName}: *${p.visita}*. Se não puder, avise o lead direto pelo WhatsApp.`);
     }
     let nFotos = 0;
-    if (p.fotos && !edited) nFotos = await this._enviarFotos(item);
-    else if (p.fotos) await this.wa.notifyOwner(`A sugestão incluía fotos; como você trocou o texto, não enviei. Para enviar: ${C(`fotos ${item.code}`)}`);
-    if (nFotos) return this._info(`${automatico ? `🤖 Respondi ${p.cardName}: ${text}` : `📤 Enviado para ${p.cardName}`} + 📷 ${nFotos} fotos.`);
-    const tag = automatico ? '🤖 Enviado automaticamente' : edited ? '✏️ Enviado (versão do Mannuel)' : '✅ Enviado (sugestão aprovada)';
-    await crm.comment(item.cardId, `${tag} (${now()}): ${text}`);
-    if (edited && p.resposta) {
-      await crm.addAprendizado(`✏️ CORREÇÃO (${now()})\nLead disse: ${p.leadMsg}\nSugestão do agente: ${p.resposta}\nMannuel enviou: ${text}`);
-    } else if (edited) {
-      await crm.addAprendizado(`💬 RESPOSTA DO MANNUEL (${now()})\nLead disse: ${p.leadMsg}\nMannuel enviou: ${text}`);
-    } else if (!automatico) {
-      await crm.addAprendizado(`✅ APROVADA (${now()})\nLead disse: ${p.leadMsg}\nResposta: ${text}`);
-    }
-    return this._info(automatico ? `🤖 Respondi ${p.cardName}: ${text}` : `📤 Enviado para ${p.cardName}.`);
+    if (p.fotos && !edited) { // álbum que acabou de ir não vai de novo
+      if (this.clock() - (conv.fotosEm || 0) > 10 * 60e3) nFotos = await this._enviarFotos(item);
+    } else if (p.fotos) await this._avisar(`A sugestão incluía fotos; como você trocou o texto, não enviei. Para enviar: ${C(`fotos ${item.code}`)}`);
+    try {
+      if (!automatico && p.resposta) {
+        const igual = !edited || semelhanca(p.resposta, text) >= 0.9;
+        await this._decisao(item.negocio, igual ? 'aprovada' : 'editada');
+      }
+      if (edited) await this._aprenderFatos({ negocio: item.negocio, frente: item.frente }, p.leadMsg, text);
+      if (edited && p.resposta) {
+        await crm.addAprendizado(`✏️ CORREÇÃO (${now()})\nLead disse: ${p.leadMsg}\nSugestão do agente: ${p.resposta}\nMannuel enviou: ${text}`);
+      } else if (edited) {
+        await crm.addAprendizado(`💬 RESPOSTA DO MANNUEL (${now()})\nLead disse: ${p.leadMsg}\nMannuel enviou: ${text}`);
+      } else if (!automatico) {
+        await crm.addAprendizado(`✅ APROVADA (${now()})\nLead disse: ${p.leadMsg}\nResposta: ${text}`);
+      }
+    } catch (e) { this.log.error('Mensagem enviada, mas não anotei o aprendizado', e.message); }
+    const fotos = nFotos ? ` + 📷 ${nFotos} fotos` : '';
+    return this._info(automatico ? `🤖 Respondi ${p.cardName}: ${text}${fotos}` : `📤 Enviado para ${p.cardName}${fotos}.`);
   }
 
   /** Envia ao lead as fotos anexadas à Ficha no Trello. Devolve quantas foram. */
@@ -1086,7 +1298,8 @@ class Agent {
       const arquivos = await crm.baixarFotos(require('path').join(config.DATA_DIR, 'fotos', item.negocio));
       if (!arquivos.length) { await this.wa.notifyOwner('📷 Não há imagens anexadas ao cartão da Ficha no Trello.'); return 0; }
       await this.wa.sendPhotos(item.chatId, arquivos);
-      await crm.comment(item.cardId, `📷 Enviadas ${arquivos.length} fotos (${now()})`);
+      this._conv(item.chatId).fotosEm = this.clock();
+      await this._anotar(item.negocio, item.cardId, `📷 Enviadas ${arquivos.length} fotos (${now()})`);
       return arquivos.length;
     } catch (e) {
       this.log.error('Falha ao enviar fotos', e);
@@ -1109,7 +1322,7 @@ class Agent {
     for (const d of this.store.openFor(item.chatId, 'draft')) this.store.close(d.code, 'superseded');
     await this._info('📚 Guardado na ficha. Refazendo a sugestão…');
     const card = { ...(await crm.card(item.cardId)), id: item.cardId };
-    const draft = await this._draft(rota, await crm.comments(card.id), p.leadName, false);
+    const draft = await this._draft(rota, await this._historico(item.negocio, card.id), p.leadName, false);
     return this._present(card, { chatId: item.chatId, key: item.key, name: p.leadName }, rota, draft,
       '(sugestão refeita após sua resposta)');
   }
@@ -1233,7 +1446,7 @@ class Agent {
     if (ate && ate <= this.clock()) return { ok: false, erro: 'Escolha uma data e um horário no futuro.' };
     if (ate > this.clock() + 366 * 86400e3) return { ok: false, erro: 'Escolha uma data em até 1 ano.' };
     const abertas = this.store.openFor(chatId, 'draft');
-    if (ate && this.enviando && abertas.some((i) => this.enviando.has(i.code))) return { ok: false, erro: 'Uma resposta está sendo enviada agora. Tente de novo em instantes.' };
+    if (ate && abertas.some((i) => this.enviando.has(i.code))) return { ok: false, erro: 'Uma resposta está sendo enviada agora. Tente de novo em instantes.' };
     if (ate) for (const i of abertas) { clearTimeout(this.timers.get(i.code)); this.timers.delete(i.code); this.store.close(i.code, 'postponed'); }
     const c = this._conv(chatId);
     c.adiadoAte = ate;
@@ -1282,6 +1495,7 @@ class Agent {
   /** pedido = retorno que você marcou: nunca encerra a conversa por conta própria. */
   async _followup(chatId, rota, c, pedido = false) {
     const crm = this.crms[rota.negocio];
+    const ordem = this.chegadas.get(chatId) || 0;
     const card = await crm.findLead(rota.key);
     if (!card) return;
     const hLead = limpar(await crm.comments(card.id)).filter((l) => /^📩 Lead \([^)]*\): (?!\[)/.test(l));
@@ -1290,16 +1504,16 @@ class Agent {
     const horas = (this.clock() - Math.max(c.lastIn || 0, c.lastOut || 0)) / 3600e3;
     const draft = await this.brain.draftReply({
       negocio: rota.negocio, frente: rota.frente, ...(await this._fichas(crm, rota.negocio)),
-      historico: limpar(await crm.comments(card.id)), leadNome: rota.name, isNew: false,
+      historico: limpar(await this._historico(rota.negocio, card.id)), leadNome: rota.name, isNew: false,
       followup: { tentativa: c.followups, max: config.FOLLOWUP_MAX_DIAS, horasSemResposta: horas,
         leadFalouPorUltimo: (c.lastIn || 0) > (c.lastOut || 0) },
     });
-    if ((c.lastIn || 0) > (c.lastFollowupAt || 0)) return undefined; // o lead escreveu enquanto preparava
+    if ((c.lastIn || 0) > (c.lastFollowupAt || 0) || (this.chegadas.get(chatId) || 0) !== ordem) return undefined; // o lead escreveu enquanto preparava
     if (!draft.resposta && pedido) return this._info(`✍️ Não consegui sugerir um retorno para *${rota.name || rota.key}*. Escreva direto pelo WhatsApp.`);
     if (!draft.resposta) return this._encerrar(chatId, rota, c, 'o agente avaliou que não vale insistir');
     const lead = { chatId, key: rota.key, name: rota.name };
     return this._present(card, lead, rota, draft,
-      `(conversa parada há ${Math.round(horas)} h)`, { followup: c.followups });
+      `(conversa parada há ${Math.round(horas)} h)`, { followup: c.followups, ordem });
   }
 
   async _fichas(crm, negocioKey) {

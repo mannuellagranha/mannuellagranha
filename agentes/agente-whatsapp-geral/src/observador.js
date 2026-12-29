@@ -12,8 +12,7 @@
 // - Fora do Trello: imóvel vindo de anúncio do Facebook/Instagram e assunto de marketplace (Mercado Livre,
 //   Amazon, Shopee e semelhantes).
 // - Cartões fixos (com "(fixo)" no nome) nunca são movidos nem fechados.
-const fs = require('fs');
-const path = require('path');
+const { ler, gravar } = require('./arquivo');
 const config = require('./config');
 
 const MESES = ['JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO',
@@ -141,8 +140,10 @@ class Observador {
       etiqueta: config.OBS_ETIQUETA_ATRASADO, ...opcoes,
     };
     this.d = { next: 1, fila: {}, chats: {}, pend: [], privados: [], grupos: {}, sugestoes: [], cartoes: {} };
-    if (arquivo && fs.existsSync(arquivo)) {
-      try { this.d = { ...this.d, ...JSON.parse(fs.readFileSync(arquivo, 'utf8')) }; } catch { /* recomeça */ }
+    if (arquivo) {
+      const { dados, situacao } = ler(arquivo);
+      this.situacao = situacao;
+      if (dados) this.d = { ...this.d, ...dados };
     }
     if (!this.d.filtroAssunto) {
       // versão antiga: número não salvo classificado como "pessoal" passa uma vez pelo filtro de assunto
@@ -158,8 +159,7 @@ class Observador {
 
   salvar() {
     if (!this.arquivo) return;
-    fs.mkdirSync(path.dirname(this.arquivo), { recursive: true });
-    fs.writeFileSync(this.arquivo, JSON.stringify(this.d, null, 1));
+    gravar(this.arquivo, this.d);
   }
 
   _privado(...numeros) {

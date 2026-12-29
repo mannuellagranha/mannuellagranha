@@ -4,6 +4,8 @@ const path = require('path');
 const config = require('./config');
 
 const API = 'https://api.trello.com/1';
+// a ligação nem chegou a abrir: repetir é seguro até para POST
+const SEM_CONEXAO = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 const digits = (s) => (s || '').replace(/\D/g, '');
 
 const QUALIDADE = {
@@ -19,13 +21,28 @@ class TrelloCRM {
     this.n = negocio;
     this.fetch = fetchImpl;
     this.labelCache = null;
+    this.esperar = (ms) => new Promise((r) => setTimeout(r, ms)); // substituível nos testes
   }
 
   async _req(method, path, params = {}) {
     const qs = new URLSearchParams({ key: config.TRELLO_KEY, token: config.TRELLO_TOKEN, ...params });
-    const r = await this.fetch(`${API}${path}?${qs}`, { method });
-    if (!r.ok) throw new Error(`Trello ${method} ${path}: ${r.status} ${await r.text()}`);
-    return r.json();
+    for (let tentativa = 1; ; tentativa++) {
+      let erro; let deNovo; let espera = tentativa * tentativa * 1000;
+      try {
+        const r = await this.fetch(`${API}${path}?${qs}`, { method, signal: AbortSignal.timeout(20e3) });
+        if (r.ok) return await r.json();
+        erro = new Error(`Trello ${method} ${path}: ${r.status} ${await r.text()}`);
+        // POST que deu erro no servidor pode ter sido gravado: repetir duplicaria. No 429 o Trello nem executou.
+        deNovo = r.status === 429 || (r.status >= 500 && method !== 'POST');
+        if (r.status === 429) espera = Math.min(Number(r.headers && r.headers.get('retry-after')) * 1000 || 10e3, 30e3);
+      } catch (e) {
+        const codigo = (e.cause && e.cause.code) || e.name;
+        erro = new Error(`Trello ${method} ${path}: sem resposta (${codigo})`);
+        deNovo = method !== 'POST' || SEM_CONEXAO.has(codigo);
+      }
+      if (!deNovo || tentativa >= 3) throw erro;
+      await this.esperar(espera);
+    }
   }
 
   // ---------- etiquetas ----------
@@ -229,7 +246,7 @@ class TrelloCRM {
       const ext = (a.mimeType.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
       const arq = path.join(dir, `${a.id}.${ext}`);
       if (!fs.existsSync(arq) || fs.statSync(arq).size !== a.bytes) {
-        const r = await this.fetch(a.url, { headers: {
+        const r = await this.fetch(a.url, { signal: AbortSignal.timeout(60e3), headers: {
           Authorization: `OAuth oauth_consumer_key="${config.TRELLO_KEY}", oauth_token="${config.TRELLO_TOKEN}"` } });
         if (!r.ok) throw new Error(`Trello: não consegui baixar a foto "${a.name}" (${r.status})`);
         fs.writeFileSync(arq, Buffer.from(await r.arrayBuffer()));

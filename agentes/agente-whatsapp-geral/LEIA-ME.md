@@ -1,5 +1,9 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.5.2 (29/12/2026):** nenhuma mensagem se perde. O texto enviado junto com fotos entra no histórico; o lead
+> não recebe mais duas respostas ao escrever durante um envio; o que falha é tentado de novo; os arquivos de estado
+> resistem a queda de luz; e as mensagens recebidas com o agente desligado são recuperadas. Veja "Se a internet, o Trello ou a luz caírem".
+>
 > **Versão 1.5.1 (29/12/2026):** no imóvel, o agente pergunta se o lead quer visitar antes de oferecer dias, conversa de
 > forma mais simples e curta e responde em um momento sorteado, sempre em menos de 10 minutos.
 >
@@ -241,6 +245,19 @@ quem vai e o texto, que você pode editar ou desmarcar. Para mudar o pedido, esc
 - Para testar: `*simular 3000 01/01/1990` ou `*simular 3000 35` (renda e idade). O resultado vem só para você.
 - A "Simulação Completa" da CAIXA pede CPF e um código por SMS no celular do comprador; o agente não faz essa.
 - Para desligar: `SIMULACAO_CAIXA=nao`.
+
+## Se a internet, o Trello ou a luz caírem
+
+- **Trello ou Claude fora do ar:** a mensagem do lead fica guardada em `dados/estado.json` e o agente tenta de novo em 1, 2,
+  5, 15 e depois a cada 30 minutos, por até 24 horas. Você recebe um aviso na primeira falha e outro se ele desistir.
+- **Agente desligado ou sem internet:** ao voltar, ele lê as conversas que mudaram nesse período (até 7 dias) e coloca
+  no funil o que não viu. Se você já respondeu pelo celular, ele só registra. A leitura começa cerca de 1 minuto depois
+  de conectar. O observador de pendências não entra nessa recuperação.
+- **Resposta atrasada não sai sozinha:** o que foi recuperado, ou demorou mais de 15 minutos, espera a sua aprovação.
+- **Queda de luz:** o estado é gravado em um arquivo ao lado e só depois troca o antigo. Há uma cópia de reserva (`.bak`),
+  renovada a cada 10 minutos no máximo. Se até a cópia se perder, o agente liga a pausa geral e avisa você.
+- **Lead do anúncio:** quem clicou no anúncio, ou mandou o texto pronto dele ("vi seu anúncio de apartamento…"), entra
+  direto no CRM do imóvel, a não ser que a triagem veja um pedido para a MML.
 
 ## Aprendizado e autonomia
 O agente começa pedindo aprovação para tudo e mede como você reage a cada sugestão:
