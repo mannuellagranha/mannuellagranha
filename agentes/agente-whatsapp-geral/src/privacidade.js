@@ -50,7 +50,7 @@ function semDadosDoLead(t) {
 
 const temDadosDoLead = (t) => semDadosDoLead(t) !== String(t || '');
 
-/** Fala do lead: não dá para saber o que é cada número solto ("3500", "02 09 70"), então sai todo número comprido. */
+/** Fala do lead: não dá para saber o que é cada número solto ("4200", "03 04 75"), então sai todo número comprido. */
 function falaDoLead(t) {
   return String(t || '').split('\n').map((linha) => {
     const [, cab, corpo] = linha.match(/^(📩 Lead \([^)]*\): )?([\s\S]*)$/u);
