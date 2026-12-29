@@ -123,6 +123,8 @@ Responda APENAS com JSON:
  "novas": [{"titulo": "", "indice": 0, "assunto": "imovel | marketplace | outro"}], "resolvidas": [{"id": 0, "como": "1 frase"}],
  "esclarecimentos": [{"id": 0, "pergunta": "", "resposta": ""}], "complementos": [{"id": 0, "texto": ""}]}`;
 
+const ehVoz = (m) => ['ptt', 'audio'].includes(m.type) && Boolean(m.text);
+
 class Observador {
   /**
    * @param trello  instância de TrelloCRM apontada para o quadro "00. Pessoal" (usa _req e _label)
@@ -188,7 +190,7 @@ class Observador {
       }
     }
     const fila = this.d.fila[ev.chatId] ||= [];
-    fila.push({ fromMe: Boolean(ev.fromMe), text: (ev.text || '').slice(0, 1500), type: ev.type || 'chat', ts,
+    fila.push({ fromMe: Boolean(ev.fromMe), text: (ev.text || '').slice(0, ['ptt', 'audio'].includes(ev.type) ? 4000 : 1500), type: ev.type || 'chat', ts,
       autor: ev.fromMe ? 'MANNUEL' : (ev.authorName || ev.chatName || ''),
       autorPhone: ev.isGroup && !ev.fromMe ? digits(ev.authorPhone) : '', gatilho });
     if (fila.length > 60) fila.splice(0, fila.length - 60);
@@ -202,6 +204,18 @@ class Observador {
       this.log.info(`Observador: conversa com ${c.nome || ev.chatId} veio de anúncio`);
     }
     this.salvar();
+  }
+
+  /**
+   * Vale a pena transcrever este áudio? Não, quando o texto não seria guardado nem usado: contato excluído, conversa
+   * pessoal, grupo fora do observador ou mensagem de grupo que não é com você.
+   */
+  querOuvir(ev) {
+    if (!this.ligado || this._privado(ev.phone, ev.authorPhone)) return false;
+    if (!ev.isGroup) return (this.d.chats[ev.chatId] || {}).tipo !== 'pessoal';
+    if (((this.d.grupos[ev.chatId] || {}).status !== 'aguardando') && !this._clienteDoGrupo(ev.chatId, ev.chatName)) return false;
+    return ev.fromMe ? Boolean(this._abertas(ev.chatId).length || (this.d.fila[ev.chatId] || []).length)
+      : Boolean(ev.mentionsMe || ev.quotesMe);
   }
 
   _citaMeuNome(text) {
@@ -417,7 +431,7 @@ class Observador {
     // conversa de trabalho (ou ainda não classificada): o Claude analisa
     const abertas = this._abertas(chatId).filter((p) => p.tipo !== 'pessoal');
     const msgs = fila.map((m, i) => `${i}. [${dataHoraBR(m.ts)}] ${m.fromMe ? 'MANNUEL' : (m.autor || 'contato')}`
-      + `${m.gatilho ? ' [GATILHO]' : ''}: ${m.type === 'chat' ? m.text : `[${m.type}] ${m.text}`}`).join('\n');
+      + `${m.gatilho ? ' [GATILHO]' : ''}: ${m.type === 'chat' ? m.text : ehVoz(m) ? `[áudio transcrito, pode ter erros] ${m.text}` : `[${m.type}] ${m.text}`}`).join('\n');
     const r = await this.ask(PROMPT,
       `Conversa: ${c.grupo ? `grupo de trabalho "${c.nome}" (cliente ${cliente})` : `individual com ${c.nome || c.phone || 'contato'}`}`
       + `${cliente ? ' — é CLIENTE' : ''}${c.anuncio ? ' — chegou por ANÚNCIO de imóvel ou serviço' : ''}`

@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { Pedidos } = require('./pedidos');
 
 const ETAPAS = { novo: 'Novo lead', conversa: 'Em conversa', qualificado: 'Qualificado', visita: 'Visita', proposta: 'Proposta',
   fechado: 'Fechado', perdido: 'Perdido' };
@@ -112,6 +113,8 @@ class Agent {
     for (const d of this.store.openItems()) { // sugestões vazias criadas por avisos automáticos do WhatsApp
       if (d.kind === 'draft' && !d.payload.resposta && RUIDO.test(d.payload.leadMsg || '')) this.store.close(d.code, 'expired');
     }
+    this.store.data.lembretes ||= [];  // { ts, texto }: avisos que você pediu no painel
+    this.pedidos = new Pedidos(this);
     this.clock = () => Date.now(); // substituível nos testes
     this.store.now = () => this.clock(); // sugestões datadas pelo mesmo relógio do follow-up
   }
@@ -156,7 +159,7 @@ class Agent {
     const negocios = Object.entries(config.NEGOCIOS).map(([k, n]) => ({ k, nome: `${n.emoji} ${n.nome}`, modo: this._modo(k) }));
     return { pend, conversas, classificadas: rotas.filter(([id]) => this.store.data.confirmadas[id]).length,
       adiadas: rotas.filter(([id]) => adiada(id)).length, pausaGeral: this.store.data.pausaGeral, negocios, atividade: this.atividade.slice(0, 40),
-      maxFollowup: config.FOLLOWUP_MAX_DIAS };
+      maxFollowup: config.FOLLOWUP_MAX_DIAS, pedidos: this.pedidos.estado() };
   }
 
   /** Visão do funil: todas as conversas agrupadas pela etapa em que o cartão está no Trello. */
@@ -265,6 +268,9 @@ class Agent {
   /** Ações vindas do painel. Devolve { ok, erro? }. */
   async painelAcao(acao, d = {}) {
     if (acao === 'reclassificar') return this._reclassificar(d);
+    if (acao === 'pedido') return this.pedidos.novo(d.texto);
+    if (acao === 'pedido-confirmar') return this.pedidos.confirmar(Number(d.id), d.itens);
+    if (acao === 'pedido-cancelar') return this.pedidos.cancelar(Number(d.id));
     if (acao === 'pausa-geral') return this._pausaGeral(d.ligar === true);
     if (acao === 'adiar') return this._adiar(d.chatId, Number(d.ate) || 0);
     if (acao === 'resolver-pendencia') return this._resolverPendencia(Number(d.id));
@@ -533,7 +539,13 @@ class Agent {
   }
 
   // =============================================================== lead
-  /** lead = { msgId, chatId, key, name, kind, text } */
+  /** Vale a pena transcrever o áudio desta conversa? (meu = áudio que você mandou: só interessa em conversa de lead) */
+  querOuvir(chatId, key, meu = false) {
+    const id = this.store.data.chatOfKey[key] || chatId;
+    return meu ? this.isRouted(id) : !this.store.data.ignored.includes(id);
+  }
+
+  /** lead = { msgId, chatId, key, name, kind, text, transcrito }. transcrito: o texto veio de um áudio. */
   async onLeadMessage(lead) {
     if (/@(g\.us|newsletter|broadcast)$/.test(lead.chatId || '')) return; // grupo: nunca é lead
     if (this.store.alreadySeen(lead.msgId)) return;
@@ -544,11 +556,13 @@ class Agent {
     this.recentes.set(dk, t0);
     if (this.recentes.size > 500) this.recentes.clear();
     if (this.store.data.ignored.includes(lead.chatId)) return;
-    const content = isText(lead.kind) ? lead.text : `[enviou ${KIND[lead.kind] || lead.kind}]`;
+    const audio = Boolean(lead.transcrito && lead.text);
+    const content = audio ? `🎤 ${lead.text}` : isText(lead.kind) ? lead.text : `[enviou ${KIND[lead.kind] || lead.kind}]`;
     const buf = this.buffers.get(lead.chatId) || { lead, msgs: [], kinds: [] };
     buf.lead = { ...buf.lead, ...lead };
     buf.msgs.push(`📩 Lead (${now()}): ${content}`);
-    buf.kinds.push(lead.kind);
+    buf.kinds.push(audio ? 'chat' : lead.kind);
+    buf.audio ||= audio;
     this.buffers.set(lead.chatId, buf);
 
     if (config.AGRUPAR_S > 0) { // agrupa mensagens seguidas antes de responder
@@ -607,6 +621,10 @@ class Agent {
       draft = await this._draft(rota, await crm.comments(card.id), lead.name, false);
       draft.simular = null;
     }
+    // a transcrição pode errar um nome ou um número: não responde sozinho, a menos que você tenha liberado.
+    // Áudio que não consegui ouvir junto com texto: a resposta pode ignorar o que foi dito, então também espera você.
+    const naoOuvi = kinds.some((k) => k === 'ptt' || k === 'audio');
+    if ((naoOuvi || (buf.audio && !config.AUDIO_SOZINHO)) && draft.confianca === 'alta') draft.confianca = 'media';
     await this._present(card, lead, rota, draft, lastText);
   }
 
@@ -923,7 +941,7 @@ class Agent {
 
     const crm = this.crms[rota.negocio];
     const { card, isNew } = await crm.getOrCreateLead(c.key, c.name, rota.frente);
-    let hist = await Promise.resolve().then(() => this.wa.fetchHistory(c.chatId, 20)).catch(() => []);
+    let hist = await Promise.resolve().then(() => this.wa.fetchHistory(c.chatId, 20, { ouvirAudios: config.OUVIR_AUDIO })).catch(() => []);
     if (!hist.length && c.msgs && c.msgs.length) { // sem acesso ao histórico: usa as mensagens guardadas no aviso
       if (isNew) for (const m of c.msgs) await crm.comment(card.id, m);
       hist = [{ fromMe: false, kind: 'chat', text: c.msgs.join('\n').replace(/📩 Lead \([^)]*\): /g, ''), ts: this.clock() }];
@@ -966,6 +984,28 @@ class Agent {
     }
     return this.wa.notifyOwner(`▶️ Retomado para *${c.name}*.${this.isRouted(c.chatId) ? ''
       : ` Essa conversa ainda não é lead; use ${C(`assumir ${c.key} mml`)} (ou imovel/solar).`}`);
+  }
+
+  /** Mensagem escrita a seu pedido no painel, para qualquer conversa individual. */
+  async enviarAPedido(conversa, texto) {
+    const { chatId } = conversa;
+    if (/@(g\.us|newsletter|broadcast)$/.test(chatId)) throw new Error('não envio mensagens para grupos');
+    const rota = this.store.data.route[chatId];
+    const abertas = this.store.openFor(chatId, 'draft');
+    if (this.enviando && abertas.some((i) => this.enviando.has(i.code))) throw new Error('outra resposta está sendo enviada agora para esta conversa');
+    // a sugestão que estava na fila não pode sair sozinha junto com esta mensagem
+    for (const i of abertas) { clearTimeout(this.timers.get(i.code)); this.timers.delete(i.code); i.payload.auto = false; }
+    this.enviando ||= new Set();
+    for (const i of abertas) this.enviando.add(i.code); // nem um clique em "Aprovar" durante o envio
+    try { await this.wa.sendToLead(chatId, texto); } finally { for (const i of abertas) this.enviando.delete(i.code); }
+    for (const i of abertas) this.store.close(i.code, 'manual');
+    this.atividade.unshift({ ts: Date.now(), text: `📤 Enviado a seu pedido para ${conversa.nome}: ${texto}` });
+    if (!rota || !rota.key) return;
+    this._registrarSaida(chatId);
+    try {
+      const card = await this.crms[rota.negocio].findLead(rota.key);
+      if (card) await this.crms[rota.negocio].comment(card.id, `📤 Mannuel respondeu pelo painel (${now()}): ${texto}`);
+    } catch (e) { this.log.error('Mensagem enviada, mas não anotei no Trello', e.message); }
   }
 
   async _sendToLead(item, text, edited, automatico = false, forcar = false) {
@@ -1196,6 +1236,14 @@ class Agent {
   /** A cada minuto: prepara os retornos adiados que venceram, no horário que você escolheu. */
   async retornos() {
     const t = this.clock();
+    for (const l of this.store.data.lembretes.filter((x) => x.ts <= t)) {
+      try { await this.wa.notifyOwner(`🔔 Lembrete: ${l.texto}`); } catch (e) { // tenta de novo no próximo minuto
+        this.log.error('Lembrete não enviado', e.message); continue;
+      }
+      this.store.data.lembretes = this.store.data.lembretes.filter((x) => x !== l);
+      this.store.save();
+      this.atividade.unshift({ ts: Date.now(), text: `🔔 Lembrete: ${l.texto}` });
+    }
     for (const [chatId, rota] of Object.entries(this.store.data.route)) {
       const c = this.store.data.conv[chatId];
       if (!c || !c.adiadoAte || c.adiadoAte > t) continue;

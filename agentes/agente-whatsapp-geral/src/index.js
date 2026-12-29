@@ -10,6 +10,7 @@ const { Brain } = require('./brain');
 const { Store } = require('./store');
 const { TrelloCRM, digits } = require('./trello');
 const { Observador, veioDeAnuncio } = require('./observador');
+const { Ouvido } = require('./audio');
 
 // ---------------------------------------------------------------- log em tela + arquivo
 fs.mkdirSync(config.DATA_DIR, { recursive: true });
@@ -139,11 +140,43 @@ wa.perfil = async (chatId) => {
   const foto = await client.getProfilePicUrl(chatId).catch(() => undefined);
   return { nome: (contato && (contato.pushname || contato.verifiedName)) || '', foto: foto || '' };
 };
-wa.fetchHistory = async (chatId, limit = 20) => {
+// ---------------------------------------------------------------- áudios (transcritos neste computador)
+const ouvido = new Ouvido({ raiz: config.VOZ_DIR, modelo: config.VOZ_MODELO, maxSegundos: config.AUDIO_MAX_MIN * 60, log });
+const ehAudio = (tipo) => tipo === 'ptt' || tipo === 'audio';
+const transcritos = new Map(); // id da mensagem -> Promise<texto>: a mesma mensagem é ouvida uma vez só
+
+/** Texto falado no áudio, ou '' se não for áudio, estiver desligado ou não der para entender. */
+function ouvir(msg) {
+  if (!config.OUVIR_AUDIO || !ehAudio(msg.type) || !ouvido.pronto()) return Promise.resolve('');
+  const segundos = Number(msg.duration) || 0;
+  if (segundos > config.AUDIO_MAX_MIN * 60) return Promise.resolve('');
+  const id = msg.id._serialized;
+  if (!transcritos.has(id)) {
+    transcritos.set(id, (async () => {
+      const m = await Promise.race([msg.downloadMedia(), sleep(60e3)]);
+      if (!m || !m.data || !/ogg/i.test(m.mimetype || '')) return ''; // só o formato dos áudios gravados no WhatsApp
+      const t = Date.now();
+      const texto = await ouvido.transcrever(Buffer.from(m.data, 'base64'), segundos);
+      log.info(`🎤 Áudio de ${segundos || '?'} s ${texto ? 'transcrito' : 'sem transcrição'} em ${Math.round((Date.now() - t) / 1000)} s`);
+      return texto;
+    })().catch((e) => { log.error('Não consegui ouvir o áudio:', e.message); return ''; }));
+    if (transcritos.size > 200) transcritos.delete(transcritos.keys().next().value);
+  }
+  return transcritos.get(id);
+}
+
+/** ouvirAudios: transcreve os 5 áudios mais recentes do histórico, por no máximo 90 s. */
+wa.fetchHistory = async (chatId, limit = 20, { ouvirAudios = false } = {}) => {
   const chat = await client.getChatById(chatId);
   const msgs = await chat.fetchMessages({ limit });
-  return msgs.filter((m) => !(m.body || '').startsWith(MARK) && TIPOS_CONVERSA.has(m.type))
-    .map((m) => ({ fromMe: m.fromMe, kind: m.type, text: m.body || '', ts: m.timestamp * 1000 }));
+  const validas = msgs.filter((m) => !(m.body || '').startsWith(MARK) && TIPOS_CONVERSA.has(m.type));
+  const textos = new Map();
+  if (ouvirAudios) {
+    const audios = validas.filter((m) => ehAudio(m.type)).slice(-5);
+    await Promise.race([Promise.all(audios.map(async (m) => textos.set(m, await ouvir(m)))), sleep(90e3)]);
+  }
+  return validas.map((m) => ({ fromMe: m.fromMe, kind: textos.get(m) ? 'chat' : m.type,
+    text: textos.get(m) ? `🎤 ${textos.get(m)}` : m.body || '', ts: m.timestamp * 1000 }));
 };
 
 wa.sendPhotos = async (chatId, arquivos) => {
@@ -203,6 +236,7 @@ async function observar(msg, chat) {
       const contato = await chat.getContact().catch(() => null);
       ev.chatName = (contato && (contato.name || contato.pushname)) || chat.name || ev.phone;
     }
+    if (ehAudio(msg.type) && observador.querOuvir(ev)) ev.text = await ouvir(msg);
     observador.registrar(ev);
   } catch (e) { log.error('Observador: erro registrando mensagem', e.message); }
 }
@@ -236,6 +270,10 @@ client.on('ready', async () => {
     if (r && r.lid) myIds.add(r.lid);
   } catch { /* */ }
   ownerChatId = config.OWNER_PHONE ? `${config.OWNER_PHONE}@c.us` : me;
+  if (config.OUVIR_AUDIO) {
+    log.info(ouvido.pronto() ? `Áudios: transcritos neste computador (modelo ${config.VOZ_MODELO}).`
+      : 'Áudios: ainda não consigo ouvir. Rode o BAIXAR-VOZ.bat uma vez (não precisa reiniciar o agente).');
+  }
   if (observador.ligado) log.info('Observador de pendências LIGADO (só leitura).');
   log.info(`Conectado como ${client.info.pushname} (${me}). Modo: ${config.MODO}. Sugestões vão para: ${
     config.OWNER_PHONE ? config.OWNER_PHONE : 'chat "Você" (mensagem para si mesmo)'}`);
@@ -319,10 +357,21 @@ const vigia = setInterval(async () => {
   }[estado] || 'A página do WhatsApp parou de responder ao agente');
 }, 30e3);
 
-client.on('message_create', async (msg) => {
+// Ouvir um áudio leva alguns segundos: as mensagens da mesma conversa esperam a vez, para não trocar de ordem.
+const filas = new Map(); // conversa -> Promise da última mensagem
+client.on('message_create', (msg) => {
+  if (msg.isStatus || msg.from === 'status@broadcast') return;
+  if ((msg.body || '').startsWith(MARK)) return; // mensagem do próprio agente para você
+  const id = (msg.fromMe ? msg.to : msg.from) || '';
+  // sem áudio na frente, trata na hora: um *não seu não pode esperar o envio de um *ok
+  if (!filas.has(id) && !ehAudio(msg.type)) { tratarMensagem(msg); return; }
+  const vez = (filas.get(id) || Promise.resolve()).then(() => tratarMensagem(msg));
+  filas.set(id, vez);
+  vez.finally(() => { if (filas.get(id) === vez) filas.delete(id); });
+});
+
+async function tratarMensagem(msg) {
   try {
-    if (msg.isStatus || msg.from === 'status@broadcast') return;
-    if ((msg.body || '').startsWith(MARK)) return; // mensagem do próprio agente para você
     const chat = await msg.getChat();
     const chatId = chat.id._serialized;
     await observar(msg, chat); // observador de pendências: só registra, não responde
@@ -340,7 +389,12 @@ client.on('message_create', async (msg) => {
       }
       if (chatId === ownerChatId) return;
       if (isOurs(await resolvePhone(chatId), msg.body)) return; // enviada pelo agente
-      if (msg.type === 'chat') await agent.onManualReply({ chatId, key: await resolvePhone(chatId), text: msg.body });
+      const key = await resolvePhone(chatId);
+      if (msg.type === 'chat') await agent.onManualReply({ chatId, key, text: msg.body });
+      else if (ehAudio(msg.type) && agent.querOuvir(chatId, key, true)) {
+        const falado = await ouvir(msg);
+        if (falado) await agent.onManualReply({ chatId, key, text: `🎤 ${falado}` });
+      }
       return;
     }
 
@@ -355,18 +409,20 @@ client.on('message_create', async (msg) => {
     if (config.MODO === 'pessoal' && contact.isMyContact && !agent.isRouted(chatId)) return;
 
     log.info(`← ${contact.pushname || phone}: ${(msg.body || `[${msg.type}]`).slice(0, 80)}`);
+    const falado = ehAudio(msg.type) && agent.querOuvir(chatId, phone) ? await ouvir(msg) : '';
     await agent.onLeadMessage({
       msgId: msg.id._serialized,
       chatId,
       key: phone,
       name: contact.pushname || contact.name || '',
       kind: msg.type,
-      text: msg.body || '',
+      text: falado || msg.body || '',
+      transcrito: Boolean(falado),
     });
   } catch (e) {
     log.error('Erro tratando mensagem', e);
   }
-});
+}
 
 process.on('SIGINT', async () => {
   log.info('Encerrando…');

@@ -10,3 +10,5 @@ orientacoes/imovel/*
 orientacoes/mml/*
 !orientacoes/imovel/.gitkeep
 !orientacoes/mml/.gitkeep
+# modelo de voz baixado pelo BAIXAR-VOZ.bat (centenas de MB)
+voz/

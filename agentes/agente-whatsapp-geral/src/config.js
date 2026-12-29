@@ -133,6 +133,14 @@ const config = {
   OBS_ATRASO_DEMAIS_DIAS: Number(env('OBS_ATRASO_DEMAIS_DIAS', '1')), // dias úteis para os demais
   OBS_ETIQUETA_ATRASADO: env('OBS_ETIQUETA_ATRASADO', 'atrasado'),
 
+  // ---- Áudios do WhatsApp: transcritos neste computador (o áudio não vai para nenhum serviço). Precisa do BAIXAR-VOZ.bat.
+  OUVIR_AUDIO: !['nao', 'não', 'false', '0'].includes(env('OUVIR_AUDIO', 'sim').toLowerCase()),
+  VOZ_MODELO: env('VOZ_MODELO', 'small').toLowerCase() === 'base' ? 'base' : 'small', // small entende melhor; base é mais leve
+  AUDIO_MAX_MIN: Number(env('AUDIO_MAX_MIN', '10')),  // áudio mais longo que isso não é transcrito
+  // responder sozinho quando o lead mandou áudio (a transcrição pode errar um nome ou número): nao = pede aprovação
+  AUDIO_SOZINHO: ['sim', 'true', '1'].includes(env('AUDIO_SOZINHO', 'nao').toLowerCase()),
+  VOZ_DIR: path.join(__dirname, '..', 'voz'),
+
   DATA_DIR: path.join(__dirname, '..', 'dados'),
   // Orientações longas em arquivos: orientacoes/imovel/*.md|*.txt e orientacoes/mml/*.md|*.txt
   ORIENTACOES_DIR: path.join(__dirname, '..', 'orientacoes'),

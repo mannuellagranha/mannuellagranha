@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.5.0 (29/12/2026):** o agente ouve os áudios das conversas (rode o **BAIXAR-VOZ.bat** uma vez) e a tela
+> inicial do painel ganhou o campo *Peça ao agente*. Veja as duas seções com esses nomes.
+>
 > **Versão 1.4.0 (26/12/2026):** o observador junta as pendências de cada pessoa num cartão com checklist e deixa de fora
 > imóvel vindo de anúncio e assunto de marketplace. O endereço do painel no celular aceita porta (`:8443`).
 >
@@ -182,6 +185,44 @@ Todos os comandos vão no chat **"Você"** (mensagem para si mesmo). O cliente n
 - `*autonomia imovel nao` volta a pedir aprovação para tudo; `*autonomia imovel conhecidas` religa.
   O modo `gradual` abaixo continua disponível.
 
+## Áudios das conversas
+
+O agente transforma o áudio em texto **no próprio computador**, com o modelo Whisper. Não tem custo e o áudio não vai para
+nenhum serviço. O texto transcrito segue o caminho das mensagens escritas: vai para o Claude e para o Trello.
+
+**Para ligar:** depois do `ATUALIZAR.bat`, rode o `BAIXAR-VOZ.bat` uma vez. Ele baixa 639 MB, confere o arquivo, guarda
+cerca de 375 MB na pasta `voz` e faz um teste de escuta. Sem ele, o agente avisa que chegou um áudio, como antes.
+
+- O texto aparece com 🎤 no painel e no Trello. **A transcrição erra**, principalmente siglas, nomes e números. Por isso,
+  resposta a áudio espera a sua aprovação, mesmo no modo automático. Exceção: conversas marcadas "agente segue sozinho".
+  Para liberar em todas: `AUDIO_SOZINHO=sim`.
+- **O que ele ouve:** áudios de leads, os seus áudios para leads e, com o observador ligado, conversas de trabalho e
+  mensagens de grupo de cliente que mencionam ou respondem você.
+- **O que ele não ouve:** conversas que ele ignora, contatos em `*privado`, conversas que o observador já classificou como
+  pessoais, áudios com mais de 10 minutos (`AUDIO_MAX_MIN`) e arquivos de música ou MP3.
+- **Computador fraco:** o modelo usa cerca de 1,5 GB de memória enquanto ouve e a devolve após 10 minutos parado. Se
+  pesar, rode `BAIXAR-VOZ.bat base` e ponha `VOZ_MODELO=base` no `config.env`: é mais leve, mas erra mais.
+- Para desligar: `OUVIR_AUDIO=nao` no `config.env`.
+
+## Peça ao agente
+
+No topo da tela inicial, escreva o que você quer, com as suas palavras. Exemplos:
+
+- "Quem está esperando resposta há mais de um dia?"
+- "Diga para a Marina que sábado às 10h está confirmado e me lembre na sexta às 17h."
+- "Adie o retorno do Rafael para segunda às 9h."
+- "Guarde na ficha do imóvel que o condomínio aceita animais."
+
+Consultas são respondidas na hora. **Tudo que envia mensagem ou altera algo espera você confirmar:** o painel mostra para
+quem vai e o texto, que você pode editar ou desmarcar. Para mudar o pedido, escreva outro.
+
+- Ele envia mensagens, aprova ou descarta sugestões, assume conversas, muda o atendimento, adia retornos, reclassifica
+  leads, atualiza a ficha, aprende orientações, resolve pendências, pausa as respostas, simula na CAIXA e cria lembretes.
+- Ele **não** agenda envio de mensagem, não escreve em grupos e não mexe no computador nem no Agente de documentos.
+- Os dados consultados vão para o Claude, sem o número de telefone completo na lista de contatos. Conversa que não é de
+  lead só é lida se você autorizar, e a de contato em `*privado` nunca é.
+- Cada pedido gasta créditos da API do Claude. Os lembretes chegam pelo WhatsApp e dependem do agente ligado.
+
 ## Simulação na CAIXA
 - Quando o lead do imóvel informa a **renda bruta** e a **idade ou data de nascimento**, o agente abre a calculadora
   da CAIXA (simuladorhabitacao.caixa.gov.br, opção "Valor do imóvel + renda", que não pede CPF), preenche com o
@@ -258,6 +299,7 @@ Cada quadro tem a sua base de conhecimento na primeira coluna:
   pelas colunas conforme a etapa.
 
 ## Arquivos
+- `voz/`: modelo de voz baixado pelo `BAIXAR-VOZ.bat`. Pode apagar para liberar espaço: o agente deixa de ouvir áudios.
 - `dados/agente.log`: registro de tudo o que o agente fez.
 - `dados/sessao/`: login do WhatsApp. Apague essa pasta para conectar outro número.
 - `dados/estado.json`: sugestões e dúvidas em aberto, e as conversas que você já classificou no painel.

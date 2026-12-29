@@ -113,6 +113,18 @@
   dialog select, dialog input[type=text] { width:100%; }
   dialog input[type=datetime-local] { width:100%; font-size:16px; background:var(--card); border:1px solid var(--line); border-radius:7px; padding:8px; }
   dialog .acts { justify-content:flex-end; margin-top:18px; }
+  /* campo de pedidos */
+  #vAprov .pedir { grid-column:1 / -1; margin-bottom:0; }
+  .pedir form { display:flex; gap:10px; align-items:flex-end; }
+  .pedir form textarea { min-height:44px; flex:1; }
+  @media (max-width: 700px) { .pedir form { flex-direction:column; align-items:stretch; } .pedir form button { min-height:44px; } .pedir form textarea { flex:none; min-height:74px; } }
+  .ped { border-top:1px solid var(--line); padding:12px 0 2px; margin-top:12px; overflow-wrap:anywhere; }
+  .ped > .txt { white-space:pre-wrap; margin-top:4px; }
+  .ped .feito { white-space:pre-wrap; margin-top:6px; color:var(--mut); font-size:13px; }
+  .acao { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 10px; margin-top:10px; align-items:start; }
+  .acao input { width:18px; height:18px; margin-top:2px; accent-color:var(--acc); }
+  .acao .det { grid-column:2; white-space:pre-wrap; color:var(--mut); }
+  .acao textarea { grid-column:2; }
   .opcs button { display:block; width:100%; text-align:left; margin-top:6px; }
 </style>
 </head>
@@ -134,6 +146,12 @@
 </header>
 <main>
   <div id="vAprov">
+    <div class="card pedir">
+      <h2><label for="pTexto">Peça ao agente</label></h2>
+      <form id="pForm"><textarea id="pTexto" rows="1" maxlength="4000" placeholder="Ex.: quem está esperando resposta há mais de um dia?"></textarea><button class="pri" id="pOk">Pedir</button></form>
+      <div class="erro" id="pedErro" role="alert"></div>
+      <div id="peds" aria-live="polite"></div>
+    </div>
     <section>
       <h2>Aguardando você</h2>
       <div id="pend"></div>
@@ -486,6 +504,56 @@ async function carregarFunil(forcar) {
   } catch { /* o aviso de conexão já aparece em atualizar() */ }
 }
 
+/* ---------- peça ao agente ---------- */
+let ultPed = '', pressa = null;
+const SITUACAO = { pensando: 'Pensando…', executando: 'Executando…', confirmar: 'Confirme antes de eu fazer', erro: 'Não terminou', cancelado: 'Cancelado' };
+function desenharPedidos(lista) {
+  const chave = JSON.stringify(lista);
+  const andando = lista.some((p) => p.status === 'pensando' || p.status === 'executando');
+  $('pOk').disabled = andando;
+  clearTimeout(pressa); if (andando) pressa = setTimeout(atualizar, 1200);
+  if (chave === ultPed) return;
+  ultPed = chave;
+  $('peds').replaceChildren(...lista.slice(0, 3).map((p) => {
+    const d = el('div', 'ped'); const top = el('div', 'top');
+    top.append(el('span', 'nome', p.texto.length > 160 ? p.texto.slice(0, 160) + '…' : p.texto));
+    if (SITUACAO[p.status]) top.append(el('span', 'pill' + (p.status === 'pensando' || p.status === 'executando' ? ' auto' : ''), SITUACAO[p.status]));
+    d.append(top);
+    if (p.feito) d.append(el('div', 'feito', p.feito));
+    if (p.resposta) d.append(el('div', 'txt', p.resposta));
+    if (p.status !== 'confirmar') return d;
+    const campos = p.acoes.map((a, i) => {
+      const w = el('div', 'acao'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.id = `ac${p.id}_${i}`;
+      const lb = el('label', 'nome', a.titulo); lb.htmlFor = cb.id; w.append(cb, lb);
+      let ta = null;
+      if (a.editavel) { ta = el('textarea'); ta.value = a.detalhe; ta.rows = Math.min(10, 2 + Math.ceil(a.detalhe.length / 32) + a.detalhe.split('\n').length - 1); ta.setAttribute('aria-label', a.titulo); w.append(ta); }
+      else if (a.detalhe) w.append(el('div', 'det', a.detalhe));
+      d.append(w);
+      return () => ({ sim: cb.checked, texto: ta ? ta.value : '' });
+    });
+    const acts = el('div', 'acts'); const ok = el('button', 'pri', 'Confirmar'); const nao = el('button', 'txt', 'Cancelar'); const erro = el('span', 'erro');
+    const mandar = async (acao, dados) => {
+      ok.disabled = nao.disabled = true; erro.textContent = '';
+      const r = await api(acao, dados).catch(() => ({ ok: false, erro: 'Sem conexão. Confira na lista antes de repetir.' }));
+      if (!r.ok) { ok.disabled = nao.disabled = false; erro.textContent = r.erro || 'Não deu certo.'; return; }
+      recarregar();
+    };
+    ok.onclick = () => mandar('pedido-confirmar', { id: p.id, itens: campos.map((c) => c()) });
+    nao.onclick = () => mandar('pedido-cancelar', { id: p.id });
+    acts.append(ok, nao, erro); d.append(acts);
+    return d;
+  }));
+}
+$('pForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  $('pOk').disabled = true; $('pedErro').textContent = '';
+  const r = await api('pedido', { texto: $('pTexto').value }).catch(() => ({ ok: false, erro: 'Sem conexão com o agente.' }));
+  $('pOk').disabled = false;
+  if (!r.ok) { $('pedErro').textContent = r.erro || 'Não deu certo.'; return; }
+  $('pTexto').value = ''; atualizar();
+};
+$('pTexto').onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && matchMedia('(pointer:fine)').matches) { ev.preventDefault(); if (!$('pOk').disabled) $('pForm').requestSubmit(); } };
+
 /* ---------- abas e ciclo ---------- */
 function trocar(a) {
   aba = a;
@@ -497,7 +565,7 @@ $('tAprov').onclick = () => trocar('aprov'); $('tFunil').onclick = () => trocar(
 async function atualizar() {
   try {
     const e = await (await fetch('/api/estado')).json();
-    $('off').style.display = 'none'; desenharPausa(e.pausaGeral);
+    $('off').style.display = 'none'; desenharPausa(e.pausaGeral); desenharPedidos(e.pedidos || []);
     const chave = JSON.stringify([e.pend, e.conversas.map((c) => ({ ...c, ultima: 0 })), e.classificadas, e.negocios, e.atividade.length && e.atividade[0].ts]);
     const editando = (document.activeElement && ['TEXTAREA', 'SELECT', 'INPUT'].includes(document.activeElement.tagName)) || document.querySelector('dialog[open]');
     if (chave !== ultimo && !editando) { ultimo = chave; desenhar(e); }

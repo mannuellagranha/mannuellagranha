@@ -248,6 +248,12 @@ class Brain {
     throw new Error(`Resposta do modelo sem JSON: ${text.slice(0, 200)}`);
   }
 
+  /** Uma rodada da conversa com ferramentas (campo de pedidos do painel). Devolve a resposta inteira da API. */
+  conversar({ system, tools, messages }) {
+    return this.client.messages.create({ model: config.CLAUDE_MODEL, max_tokens: 8000, system, tools, messages,
+      cache_control: { type: 'ephemeral' } });
+  }
+
   /** @returns {Promise<{categoria: string, motivo: string}>} */
   async classify({ historico, leadNome }) {
     try {
@@ -291,6 +297,8 @@ class Brain {
       `Lead: ${leadNome || 'sem nome'} | lead novo: ${isNew ? 'sim' : 'não'}\n`
       + `Agora: ${new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}\n`
       + `Fotos disponíveis para envio: ${fotos} | já enviadas a este lead: ${/📷 Enviadas|\[uma imagem\]/.test(hist) ? 'sim' : 'não'}\n\n`
+      + (hist.includes('🎤') ? 'Mensagens com 🎤 são transcrições automáticas de áudio e podem ter palavras trocadas. '
+        + 'Se um dado importante (valor, data, endereço, nome) parecer estranho, confirme com o lead em vez de assumir.\n\n' : '')
       + `Histórico da conversa (mais antigo primeiro):\n${hist}\n\n${pedido}`));
     if (!fotos) draft.enviarFotos = false;
     draft.resposta = await this.encurtar(draft.resposta);
