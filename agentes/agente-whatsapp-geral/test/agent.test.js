@@ -945,3 +945,17 @@ test('painel: foto e nome do WhatsApp, buscados em segundo plano e servidos pelo
   assert.equal(await agent._guardarFoto(LEAD.chatId, 'http://exemplo.invalid/x.jpg'), '');
   assert.equal(baixados.length, 1);
 });
+
+test('dúvida com dados do lead: a resposta fica no cartão dele e só o fato geral vai para a ficha', async () => {
+  const { agent, brain, crms } = setup();
+  await agent.onLeadMessage(msg('O apto à venda: quanto é o condomínio?'));
+  const q = agent.store.openFor(LEAD.chatId, 'question')[0];
+  q.payload.pergunta = 'Lead de 61 anos, renda bruta R$9.000: qual parcela passar?';
+  brain.extrairFatos = async () => ['O FGTS pode entrar na compra', 'A parcela fica em torno de R$1.111,22'];
+  await agent.onOwnerCommand(`*${q.code} Primeira parcela em torno de R$1.111,22, e pode usar o FGTS`);
+  const ficha = crms.imovel.fichaX.join('\n');
+  assert.match(ficha, /O FGTS pode entrar na compra/);
+  assert.doesNotMatch(ficha, /9\.000|61 anos|1\.111/);
+  assert.ok(Object.values(crms.imovel.comm).flat().some((t) => t.startsWith('📌 O Mannuel respondeu sobre este lead') && t.includes('R$1.111,22')));
+  assert.ok(brain.calls.at(-1).historico.some((l) => l.includes('R$1.111,22'))); // a sugestão refeita enxerga a resposta
+});

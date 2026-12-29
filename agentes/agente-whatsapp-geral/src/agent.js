@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const { MARCA, temDadosDoLead } = require('./privacidade');
 const { Pedidos } = require('./pedidos');
 
 const ETAPAS = { novo: 'Novo lead', conversa: 'Em conversa', qualificado: 'Qualificado', visita: 'Visita', proposta: 'Proposta',
@@ -878,6 +879,7 @@ class Agent {
 
     // conversa aprovada no painel: o agente segue sozinho; "sempre aprovar": nunca; padrão: regra do negócio
     if (draft.resposta && draft.resposta.replace(/[^\p{L}\p{N}]/gu, '').length < 6) draft.confianca = 'baixa'; // "ok", "sim": nunca sozinho
+    if ((draft.resposta || '').includes(MARCA)) draft.confianca = 'baixa'; // marca do filtro de privacidade não vai sozinha para o lead
     const convAuto = this.store.data.autoConv[lead.chatId];
     const podeSozinho = !opts.aprovar && !this.store.data.pausaGeral && draft.resposta && !draft.encaminhar && !qCodes.length
       && !['proposta'].includes(draft.etapa) && !this.store.data.paused.includes(lead.chatId)
@@ -994,7 +996,7 @@ class Agent {
     if (!config.APRENDER_FATOS || !this.brain.extrairFatos || (resposta || '').length < 12) return;
     try {
       const crm = this.crms[rota.negocio];
-      const fatos = await this.brain.extrairFatos({ ficha: await crm.ficha(), leadMsg, resposta });
+      const fatos = (await this.brain.extrairFatos({ ficha: await crm.ficha(), leadMsg, resposta })).filter((f) => !temDadosDoLead(f));
       if (!fatos.length) return;
       for (const f of fatos) await crm.addInfoFicha(`(${now()}) Aprendido de uma resposta do Mannuel: ${f}`);
       await this._info(`📚 Aprendi com a sua resposta e guardei na ficha (${this._tag(rota)}):\n`
@@ -1313,14 +1315,19 @@ class Agent {
     const rota = { negocio: item.negocio, frente: item.frente };
     const crm = this.crms[item.negocio];
     this.store.close(item.code, 'answered');
-    await crm.addInfoFicha(`(${now()}) ${p.pergunta} → ${answer}`);
+    // pergunta com renda, idade etc.: a resposta só vale para este lead e fica no cartão dele; para a ficha vão só os fatos gerais
+    const soDele = temDadosDoLead(p.pergunta) || /\b(?:sua|dele|dela)\s+(?:idade|renda)\b/i.test(answer);
+    if (soDele) {
+      await this._anotar(item.negocio, item.cardId, `📌 O Mannuel respondeu sobre este lead (${now()}): ${p.pergunta} → ${answer}`);
+      await this._aprenderFatos(rota, p.pergunta, answer);
+    } else await crm.addInfoFicha(`(${now()}) ${p.pergunta} → ${answer}`);
     await crm.addPendente(`#${item.code} respondida: ${answer}`);
     const still = this.store.openFor(item.chatId, 'question');
     if (still.length) {
       return this.wa.notifyOwner(`📚 Guardado. Ainda falta: ${still.map((i) => `${i.code} ${i.payload.pergunta}`).join('; ')}`);
     }
     for (const d of this.store.openFor(item.chatId, 'draft')) this.store.close(d.code, 'superseded');
-    await this._info('📚 Guardado na ficha. Refazendo a sugestão…');
+    await this._info(`📚 Guardado ${soDele ? 'no cartão deste lead (tem dados pessoais)' : 'na ficha'}. Refazendo a sugestão…`);
     const card = { ...(await crm.card(item.cardId)), id: item.cardId };
     const draft = await this._draft(rota, await this._historico(item.negocio, card.id), p.leadName, false);
     return this._present(card, { chatId: item.chatId, key: item.key, name: p.leadName }, rota, draft,

@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.5.3 (29/12/2026):** dados pessoais de um lead (CPF, nascimento, idade, renda, entrada, FGTS, parcela) não
+> vão mais para os cartões de base nem servem de exemplo para outras conversas. Veja "Dados pessoais dos leads".
+>
 > **Versão 1.5.2 (29/12/2026):** nenhuma mensagem se perde. O texto enviado junto com fotos entra no histórico; o lead
 > não recebe mais duas respostas ao escrever durante um envio; o que falha é tentado de novo; os arquivos de estado
 > resistem a queda de luz; e as mensagens recebidas com o agente desligado são recuperadas. Veja "Se a internet, o Trello ou a luz caírem".
@@ -320,6 +323,15 @@ Cada quadro tem a sua base de conhecimento na primeira coluna:
 - **❓ Perguntas pendentes**: o que ele não soube responder.
 - **Um cartão por lead**: qualificação na descrição, conversa completa nos comentários, e o cartão anda
   pelas colunas conforme a etapa.
+
+## Dados pessoais dos leads
+Renda, idade e nascimento ficam só no cartão do próprio lead, onde servem à simulação (LGPD, Lei 13.709/2018, art. 6º,
+III e VII, e art. 46). Na 🏠 Ficha, nos 🧠 Aprendizados, nas ❓ Perguntas pendentes e nos exemplos usados em outras
+conversas, o agente troca esses dados por `[dado removido]`, ao gravar e também ao ler registros antigos da Ficha e dos Aprendizados.
+- Quando a dúvida traz dados de um lead, a sua resposta é guardada no cartão dele, e só os fatos gerais vão para a Ficha.
+- O que você manda guardar (`*info`, `*aprender`, *Peça ao agente*) fica como você escreveu, menos CPF e data de nascimento.
+- Primeiros nomes e a cidade ou o bairro não são trocados. O filtro reconhece padrões de texto e pode deixar passar
+  um jeito incomum de escrever: não coloque documento de lead nos cartões de base.
 
 ## Arquivos
 - `voz/`: modelo de voz baixado pelo `BAIXAR-VOZ.bat`. Pode apagar para liberar espaço: o agente deixa de ouvir áudios.

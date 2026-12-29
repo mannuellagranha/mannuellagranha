@@ -30,6 +30,8 @@ tudo o que você afirma está na ficha/manual e a resposta segue o padrão das r
 const regrasComuns = () => `- Fontes permitidas: a FICHA, o MANUAL e o que o Mannuel já respondeu a outros leads (seção "COMO O MANNUEL \
 RESPONDE" e APRENDIZADOS), quando for um fato geral que vale para qualquer lead. Nunca invente, estime ou \
 "arredonde" um dado que não esteja nessas fontes.
+- "[dado removido]" marca um dado pessoal de OUTRO lead, apagado de propósito: nunca escreva essa marca nem tente \
+adivinhar o que havia ali.
 - Antes de responder, procure a pergunta do lead nas "Perguntas e respostas" do MANUAL e use a resposta \
 registrada lá, adaptando só o necessário. Pergunta com resposta em branco ou entre parênteses = você não sabe.
 - Se a resposta está em alguma dessas fontes, RESPONDA direto; não diga "vou confirmar". Só diga que vai \

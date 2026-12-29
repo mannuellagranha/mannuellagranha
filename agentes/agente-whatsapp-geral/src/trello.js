@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const privacidade = require('./privacidade');
 
 const API = 'https://api.trello.com/1';
 // a ligação nem chegou a abrir: repetir é seguro até para POST
@@ -164,13 +165,13 @@ class TrelloCRM {
   // ---------- base de conhecimento ----------
   async ficha() {
     const c = await this.card(this.n.ficha);
-    const extras = await this.comments(this.n.ficha, 100);
+    const extras = (await this.comments(this.n.ficha, 100)).map(privacidade.daFicha);
     return c.desc + (extras.length ? `\n\n## Informações acrescentadas depois\n${extras.map((e) => `- ${e}`).join('\n')}` : '');
   }
 
   async aprendizados() {
     const c = await this.card(this.n.aprendizados);
-    const extras = await this.comments(this.n.aprendizados, config.MAX_APRENDIZADOS);
+    const extras = (await this.comments(this.n.aprendizados, config.MAX_APRENDIZADOS)).map(privacidade.aprendizado);
     return c.desc + (extras.length ? `\n\n## Lições registradas (mais recentes por último)\n${extras.join('\n---\n')}` : '');
   }
 
@@ -198,6 +199,7 @@ class TrelloCRM {
 
   /**
    * Respostas reais do Mannuel nas conversas dos leads deste quadro (o que o lead disse → o que ele respondeu).
+   * Sai sem dados pessoais: isto entra na conversa com outros leads.
    * Lê os cartões de lead mais recentes; resultado em cache por 10 minutos.
    */
   async exemplos(max = 14) {
@@ -215,7 +217,7 @@ class TrelloCRM {
         } else if ((m = t.match(/^(?:📤 Mannuel respondeu direto|✏️ Enviado \(versão do Mannuel\)|📤 Mannuel) \([^)]*\): ([\s\S]*)$/))) {
           const r = m[1].trim();
           if (r.startsWith('[') || r.length < 3 || r.length > 350) continue; // mídia, aviso automático ou texto longo demais para servir de modelo
-          if (lead.length) pares.push(`Lead: ${lead.join(' / ').slice(0, 220)}\nMannuel: ${r.slice(0, 320)}`);
+          if (lead.length) pares.push(`Lead: ${privacidade.falaDoLead(lead.join('\n')).replace(/\n/g, ' / ').slice(0, 220)}\nMannuel: ${privacidade.semDadosDoLead(r).slice(0, 320)}`);
           lead = [];
         } else if (/^(✅|🤖) Enviado/.test(t)) {
           lead = []; // resposta do agente: não é exemplo do Mannuel
@@ -256,9 +258,10 @@ class TrelloCRM {
     return arquivos;
   }
 
-  addInfoFicha(t) { return this.comment(this.n.ficha, t); }
-  addAprendizado(t) { return this.comment(this.n.aprendizados, t); }
-  addPendente(t) { return this.comment(this.n.pendentes, t); }
+  // cartões compartilhados por todas as conversas: nada de dados pessoais de um lead (src/privacidade.js)
+  addInfoFicha(t) { return this.comment(this.n.ficha, privacidade.daFicha(t)); }
+  addAprendizado(t) { return this.comment(this.n.aprendizados, privacidade.aprendizado(t)); }
+  addPendente(t) { return this.comment(this.n.pendentes, privacidade.pendente(t)); }
 }
 
 module.exports = { TrelloCRM, digits, QUALIDADE };
