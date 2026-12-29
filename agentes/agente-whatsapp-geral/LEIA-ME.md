@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.5.1 (29/12/2026):** no imóvel, o agente pergunta se o lead quer visitar antes de oferecer dias, conversa de
+> forma mais simples e curta e responde em um momento sorteado, sempre em menos de 10 minutos.
+>
 > **Versão 1.5.0 (29/12/2026):** o agente ouve os áudios das conversas (rode o **BAIXAR-VOZ.bat** uma vez) e a tela
 > inicial do painel ganhou o campo *Peça ao agente*. Veja as duas seções com esses nomes.
 >
@@ -177,11 +180,14 @@ Todos os comandos vão no chat **"Você"** (mensagem para si mesmo). O cliente n
 - Modo padrão `AUTONOMIA=conhecidas`: o agente **responde sozinho** sempre que a resposta está na Ficha, no manual
   ou no cartão **📘 Perguntas e respostas**. Você recebe um aviso e tem `VETO_MIN` minuto(s) (padrão 1) para
   cancelar com `*não 15`. Com `VETO_MIN=0` ele envia na hora.
+- **No imóvel, o tempo é sorteado:** a resposta automática sai entre 1 e 8 minutos (`IMOVEL_ESPERA_MAX_MIN`; o mínimo é o
+  `VETO_MIN`). O painel mostra o horário do envio. O que você aprova sai logo, sem esse sorteio.
+  Se o agente reiniciar durante a espera, a resposta fica no painel para você aprovar.
 - Ele só pede a sua aprovação quando não sabe a resposta, em negociação/proposta, ou se o lead perguntar se é robô.
 - **Perguntas e respostas:** preencha os "(responder)" do cartão. Cada resposta preenchida é uma pergunta a menos
   para você.
-- **Visitas:** os horários ficam na Ficha (hoje: seg. a sex. 9h às 17h e sábados 9h às 17h). O agente propõe duas
-  opções; quando o lead escolhe, ele confirma, envia o endereço e te manda "📅 Visita combinada".
+- **Visitas:** os horários ficam na Ficha (hoje: seg. a sex. 9h às 17h e sábados 9h às 17h). O agente
+  primeiro pergunta se o lead tem interesse em visitar. Só depois do sim ele propõe duas opções; quando o lead escolhe, ele confirma, envia o endereço e te manda "📅 Visita combinada".
 - `*autonomia imovel nao` volta a pedir aprovação para tudo; `*autonomia imovel conhecidas` religa.
   O modo `gradual` abaixo continua disponível.
 

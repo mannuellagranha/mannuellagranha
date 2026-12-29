@@ -3,6 +3,7 @@ require('../apoio-testes/ambiente'); // antes de tudo: sem o config.env de verda
 process.env.AGRUPAR_S = '0';
 process.env.AUTONOMIA = 'gradual';
 process.env.VETO_MIN = '3';
+process.env.IMOVEL_ESPERA_MAX_MIN = '0';
 process.env.ANTHROPIC_API_KEY = 'x';
 const test = require('node:test');
 const assert = require('node:assert');

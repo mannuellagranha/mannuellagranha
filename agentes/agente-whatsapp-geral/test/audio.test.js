@@ -2,6 +2,7 @@ require('../apoio-testes/ambiente');
 process.env.AGRUPAR_S = '0';
 process.env.AUTONOMIA = 'sim';
 process.env.VETO_MIN = '0';
+process.env.IMOVEL_ESPERA_MAX_MIN = '0';
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

@@ -112,6 +112,7 @@ class Agent {
     this.recentes = new Map();         // telefone|texto -> horário (evita processar a mesma mensagem duas vezes)
     for (const d of this.store.openItems()) { // sugestões vazias criadas por avisos automáticos do WhatsApp
       if (d.kind === 'draft' && !d.payload.resposta && RUIDO.test(d.payload.leadMsg || '')) this.store.close(d.code, 'expired');
+      else if (d.payload.auto) d.payload.auto = false; // reiniciou durante a espera: você pode ter respondido nesse meio-tempo, então aprova
     }
     this.store.data.lembretes ||= [];  // { ts, texto }: avisos que você pediu no painel
     this.pedidos = new Pedidos(this);
@@ -140,7 +141,7 @@ class Agent {
       telefone: i.key || '', nomeWa: this._perfil(i.chatId).nome || '', foto: this._perfil(i.chatId).foto || '',
       leadMsg: (i.payload.leadMsg || '').replace(/📩 Lead \([^)]*\): /g, ''), resposta: i.payload.resposta || '',
       pergunta: i.payload.pergunta || '', followup: i.payload.followup || 0, fotos: Boolean(i.payload.fotos),
-      auto: Boolean(i.payload.auto), ts: i.ts, chatId: i.chatId, cardId: i.cardId || '', k: i.negocio || '' }));
+      auto: Boolean(i.payload.auto), envioEm: i.payload.envioEm || 0, ts: i.ts, chatId: i.chatId, cardId: i.cardId || '', k: i.negocio || '' }));
     // tela inicial: só as conversas cuja classificação você ainda não confirmou; as confirmadas ficam no Funil
     const rotas = Object.entries(this.store.data.route).filter(([, r]) => r.key);
     const adiada = (chatId) => Boolean((this.store.data.conv[chatId] || {}).adiadoAte); // adiadas só aparecem no Funil
@@ -606,7 +607,11 @@ class Agent {
 
     for (const m of msgs) await crm.comment(card.id, m);
     if (this.store.data.paused.includes(chatId)) return; // você está atendendo: só registra
-    for (const d of this.store.openFor(chatId, 'draft')) this.store.close(d.code, 'superseded');
+    let prazo = 0; // o lead escreveu de novo durante a espera: a resposta refeita respeita o prazo da primeira
+    for (const d of this.store.openFor(chatId, 'draft')) {
+      if (d.payload.auto) prazo = d.payload.prazo || 0;
+      this.store.close(d.code, 'superseded');
+    }
 
     const lastText = msgs.join('\n');
     if (!kinds.some(isText)) {
@@ -625,7 +630,7 @@ class Agent {
     // Áudio que não consegui ouvir junto com texto: a resposta pode ignorar o que foi dito, então também espera você.
     const naoOuvi = kinds.some((k) => k === 'ptt' || k === 'audio');
     if ((naoOuvi || (buf.audio && !config.AUDIO_SOZINHO)) && draft.confianca === 'alta') draft.confianca = 'media';
-    await this._present(card, lead, rota, draft, lastText);
+    await this._present(card, lead, rota, draft, lastText, { prazo });
   }
 
   /** Roda a calculadora da CAIXA quando o Claude pede; grava o resultado no cartão. Devolve true se gravou algo. */
@@ -720,15 +725,27 @@ class Agent {
     await this._info(lines.join('\n'), true);
   }
 
-  /** Envio automático: avisa você e espera VETO_MIN minutos; se você não vetar, envia. */
+  /** Minutos até o envio automático. Imóvel: sorteado, para não responder sempre no mesmo ritmo. */
+  _espera(negocio, prazo) {
+    const max = config.IMOVEL_ESPERA_MAX_MIN;
+    if (negocio !== 'imovel' || max <= 0) return config.VETO_MIN;
+    const min = Math.min(max, Math.max(1, config.VETO_MIN));
+    const sorteado = min + Math.random() * (max - min);
+    return prazo ? Math.max(0.5, Math.min(sorteado, (prazo - Date.now()) / 60e3)) : sorteado;
+  }
+
+  /** Envio automático: avisa você e espera; se você não vetar, envia. */
   async _agendarEnvio(code, card, rota, draft, lastText, opts = {}) {
     const item = this.store.get(code);
+    const espera = this._espera(rota.negocio, opts.prazo);
     item.payload.auto = true;
+    item.payload.envioEm = Date.now() + espera * 60e3;
+    item.payload.prazo = opts.prazo || Date.now() + config.IMOVEL_ESPERA_MAX_MIN * 60e3;
     this.store.save();
-    if (config.VETO_MIN <= 0) return this._sendToLead(item, draft.resposta, false, true);
+    if (espera <= 0) return this._sendToLead(item, draft.resposta, false, true);
     await this._info([`🤖 ${this._tag(rota)} · *${card.name}*`
       + (opts.followup ? `  ·  🔁 follow-up ${opts.followup}/${config.FOLLOWUP_MAX_DIAS}` : ''),
-    `💬 _${lastText.slice(0, 300)}_`, '', `Vou responder em ${config.VETO_MIN} min:`, draft.resposta,
+    `💬 _${lastText.slice(0, 300)}_`, '', `Vou responder em ${Math.max(1, Math.round(espera))} min:`, draft.resposta,
     ...(draft.enviarFotos ? ['📷 + fotos do apartamento'] : []), '',
     `${C(`não ${code}`)} cancela`, `${C(`${code} seu texto`)} envia a sua versão`, `${C(`ok ${code}`)} envia agora`].join('\n'));
     clearTimeout(this.timers.get(code));
@@ -736,7 +753,7 @@ class Agent {
       this.timers.delete(code);
       const ainda = this.store.get(code);
       if (ainda) this._sendToLead(ainda, ainda.payload.resposta, false, true).catch((e) => this.log.error('Envio automático', e));
-    }, config.VETO_MIN * 60e3));
+    }, espera * 60e3));
   }
 
   async _updateCard(crm, card, draft) {

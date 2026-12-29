@@ -332,7 +332,7 @@ function cartao(p, max) {
   if (p.nomeWa && p.nomeWa !== p.nome) top.lastChild.previousSibling.title = 'No Trello: ' + p.nome;
   if (p.kind === 'question') top.append(el('span', 'pill', 'dúvida do agente'));
   if (p.followup) top.append(el('span', 'pill', `retomada ${p.followup}/${max}`));
-  if (p.auto) top.append(el('span', 'pill auto', 'envio automático em instantes'));
+  if (p.auto) top.append(el('span', 'pill auto', p.envioEm > Date.now() ? 'envio automático às ' + hora(p.envioEm) : 'envio automático em instantes'));
   if (p.fotos) top.append(el('span', 'pill auto', '+ fotos'));
   if (p.cardId) top.append(botaoMais({ cardId: p.cardId }));
   c.append(top);

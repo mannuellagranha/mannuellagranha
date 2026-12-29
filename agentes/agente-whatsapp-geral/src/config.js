@@ -31,6 +31,9 @@ const config = {
   AUTONOMIA_TAXA: Number(env('AUTONOMIA_TAXA', '0.85')),               // % aprovadas sem alteração
   VETO_MIN: Number(env('VETO_MIN', '1')),                              // minutos para você vetar antes de enviar
 
+  // Imóvel: a resposta automática sai num momento sorteado, até este limite (máximo 8, para chegar em menos de 10 min). 0 = usa só o VETO_MIN
+  IMOVEL_ESPERA_MAX_MIN: Math.min(8, Number(env('IMOVEL_ESPERA_MAX_MIN', '8')) || 0),
+
   ANTHROPIC_API_KEY: env('ANTHROPIC_API_KEY'),
   CLAUDE_MODEL: env('CLAUDE_MODEL', 'claude-sonnet-5-5'),
 
