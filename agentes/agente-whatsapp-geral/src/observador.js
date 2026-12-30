@@ -64,7 +64,10 @@ const GENERICAS = new Set(['obra', 'obras', 'grupo', 'projeto', 'projetos', 'res
 const SO_EMOJI = /^[\p{Extended_Pictographic}\p{Emoji_Component}\s]+$/u;
 
 /** Lojas online: em conversa pessoal o filtro é só este, local (o texto não vai para o Claude). */
-const MARKETPLACE = /\b(mercado ?(livre|pago|envios)|amazon|shopee|ali ?express|magalu|magazine luiza|americanas|casas bahia|shein|temu|tiktok shop)\b/;
+const MARKETPLACE = /\b(mercado ?(livre|pago|envios)|amazon|shopee|ali ?express|magalu|magazine luiza|americanas|casas bahia|shein|temu|tiktok shop|hoomy)\b/;
+/** Mensagens automáticas que nunca viram pendência (só em conversa individual): contato pelo nome exato, ou texto. */
+const CONTATOS_AUTOMATICOS = new Set(['meta business agent']);
+const TEXTO_AUTOMATICO = /\bproposta para o seu pedido na hoomy\b/;
 const CHECKLIST = 'Pendências';
 
 /**
@@ -110,7 +113,7 @@ contrário), sem resolver: registre {"id", "pergunta", "resposta"} (resuma; se a
    - "imovel": interesse em comprar, visitar ou alugar um imóvel (preço, localização, metragem, financiamento). \
 Projeto, obra ou serviço de engenharia em um imóvel NÃO é "imovel", é "outro".
    - "marketplace": Mercado Livre, Amazon, Shopee ou loja online semelhante (Magalu, AliExpress, Shein, Temu, \
-TikTok Shop...): pedido, entrega, anúncio de produto, venda, devolução, cupom, promoção, atendimento. Cliente que \
+TikTok Shop, Hoomy...): pedido, entrega, anúncio de produto, venda, devolução, cupom, promoção, atendimento. Cliente que \
 só cita uma dessas lojas ao tratar de obra, projeto ou serviço NÃO é "marketplace", é "outro".
    - "outro": todo o resto. Na dúvida, "outro".
    Se as mensagens novas não deixam claro, use o "assunto anterior" informado.
@@ -176,6 +179,10 @@ class Observador {
   registrar(ev) {
     if (!this.ligado || !ev || !ev.chatId) return;
     if (this._privado(ev.phone, ev.authorPhone)) return;
+    if (!ev.isGroup && (CONTATOS_AUTOMATICOS.has(norm(ev.chatName)) || (!ev.fromMe && TEXTO_AUTOMATICO.test(norm(ev.text))))) {
+      this.log.info(`Observador: ignorei ${ev.chatName || ev.chatId} (mensagem automática)`);
+      return;
+    }
     const ts = ev.ts || this.clock();
     let gatilho = false;
     if (ev.isGroup) {
@@ -643,6 +650,8 @@ class Observador {
       if (p.tipo === 'pessoal') await this.trello._req('PUT', `/cards/${p.cardId}`, { desc: `Respondido em ${dataHoraBR(this.clock())}.\nCom: ${p.nome}\nDesde: ${dataHoraBR(p.desde)}` });
       await this.trello._req('PUT', `/cards/${p.cardId}`, { idList: await this._listaDoMes(), pos: 'top' });
     }
+    const c = this.d.chats[p.chatId];
+    if (p.tipo === 'pessoal' && c) c.esperandoDesde = null; // resolvida à mão: só mensagem nova abre outro cartão
     p.status = 'fechada';
     p.fechadaEm = this.clock();
     this.salvar();

@@ -1,5 +1,8 @@
 # AGENTE WHATSAPP GERAL: observador + Imóvel + MML Engenharia/Solar (WhatsApp Web + Trello + Claude)
 
+> **Versão 1.5.4 (30/12/2026):** cartão "Aguardando você" resolvido no painel ou com `*resolvido` não volta mais com a data
+> antiga. O observador ignora o contato "Meta Business Agent" e os avisos de proposta da Hoomy.
+>
 > **Versão 1.5.3 (29/12/2026):** dados pessoais de um lead (CPF, nascimento, idade, renda, entrada, FGTS, parcela) não
 > vão mais para os cartões de base nem servem de exemplo para outras conversas. Veja "Dados pessoais dos leads".
 >
@@ -367,7 +370,7 @@ Estado local em `dados/observador.json` (os textos ficam lá só até a próxima
   Item marcado no Trello fecha a pendência; desmarcado, reabre. Cartões do formato antigo viram checklist sozinhos.
 - **Fora do Trello:** interessado em imóvel que veio de anúncio do Facebook/Instagram (marca de anúncio na mensagem, texto
   que cita o anúncio ou conversa que o agente já atende como lead do imóvel) e assunto de Mercado Livre, Amazon, Shopee e
-  semelhantes. Imóvel sem sinal de anúncio entra. O que foi ignorado aparece no `dados/agente.log`.
+  semelhantes (inclusive Hoomy), e o contato automático "Meta Business Agent". Imóvel sem sinal de anúncio entra. O que foi ignorado aparece no `dados/agente.log`.
 - **Fechar:** só quando a sua resposta tem relação com a pendência (o Claude decide). Perguntas e esclarecimentos viram
   comentário no cartão (pergunta e resposta). Com todos os itens marcados, o cartão vai para a lista do **mês corrente** (`TAREFAS DEZEMBRO/26`); se não
   existir, é criada logo abaixo de PENDÊNCIAS WHATSAPP. Cartão que você tirar da lista ou marcar como concluído deixa de ser acompanhado.

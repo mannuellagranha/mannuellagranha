@@ -353,3 +353,31 @@ test('veioDeAnuncio reconhece as marcas de anúncio e ignora mensagem comum', ()
   assert.ok(!veioDeAnuncio({ quotedMsg: { ctwaContext: { a: 1 } } }));
   assert.ok(!veioDeAnuncio(undefined));
 });
+
+test('"aguardando você" resolvido à mão (painel ou *resolvido): só mensagem nova abre outro, com a data dela', async () => {
+  const { obs, trello, passa, agora } = setup([{ conversa: 'pessoal' }]);
+  obs.registrar(dm('oi, tudo bem?', { ts: T0 }));
+  await obs.tick();
+  await obs._fechar(obs._abertas()[0]);
+  assert.strictEqual(cardsPend(trello).length, 0);
+  passa(24);
+  obs.registrar(dm('ok', { ts: agora() }));
+  await obs.tick();
+  assert.strictEqual(cardsPend(trello).length, 0, 'um "ok" não recria o cartão resolvido');
+  passa(24);
+  obs.registrar(dm('consegue me ligar?', { ts: agora() }));
+  await obs.tick();
+  assert.match(cardsPend(trello)[0].name, /^11\/12\/2026/, 'data da mensagem nova');
+});
+
+test('mensagens automáticas (Meta Business Agent e proposta da Hoomy) não entram; a conversa normal continua', async () => {
+  const { obs, trello, prompts } = setup([{ conversa: 'trabalho', novas: [nova('Enviar ART', 0)] }]);
+  obs.registrar({ chatId: 'm@c.us', chatName: 'Meta Business Agent', text: 'Pode me compartilhar suas regras?', type: 'chat', ts: T0 });
+  obs.registrar(dm('Olá, temos uma proposta para o seu pedido na Hoomy.\n\nClique no botão abaixo para ver.', { ts: T0 }));
+  await obs.tick();
+  assert.strictEqual(cardsPend(trello).length, 0);
+  assert.strictEqual(prompts.length, 0);
+  obs.registrar(dm('me manda a ART?', { ts: T0 }));
+  await obs.tick();
+  assert.strictEqual(cardsPend(trello).length, 1);
+});
